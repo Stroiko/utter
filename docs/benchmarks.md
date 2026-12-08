@@ -23,6 +23,20 @@ Takeaways:
 - At ~26x real time, a 10 s dictation would take about 0.4 s of ASR on this CPU (extrapolated, not measured).
 - The fixture is clean TTS audio. Real-microphone numbers come from the end-to-end runs below.
 
+## Engine comparison: transcribe.cpp vs ONNX (M2a Task 1, 2026-12-07)
+
+Fixtures: `sample-en.wav` (5.47 s) and `names-en.wav` (5.57 s, Windows TTS: "Deploy it with Kubernetes and
+Tauri, then ask Siobhan to review the Medusa build."). Vocabulary = Kubernetes, Tauri, Siobhan, Medusa.
+CPU only, median of 10 runs after a warm-up.
+
+| Engine / model | Load | sample | names, no vocab | names, vocab | Peak RAM (whole bench) |
+|---|---|---|---|---|---|
+| ONNX int8 (transcribe-rs, M1) | 956 ms | 196–214 ms | "Torai", "Syaban" (2/4) | n/a | ~733 MB working set in app |
+| transcribe.cpp Q8_0 (730 MB) | 190 ms | 264 ms | "Tori", "Syaban" (2/4) | **4/4**, 280 ms | 1,071 MB |
+| transcribe.cpp **Q5_K_M (539 MB)** | 174 ms | **213 ms** | "Tori", "Siobin" (2/4) | **4/4**, 234 ms | 889 MB |
+
+With the vocabulary, sample-en.wav is unchanged on both GGUF models (exact transcript).
+
 ## End-to-end (key release → text pasted)
 
 `pnpm tauri dev` (dependencies built with opt-level 3), CPU, Kevin's real mic, pasting into Notepad.
