@@ -207,15 +207,36 @@ fn check(engine: &Engine, store: &Store, declined: &Declined, req: &WatchRequest
     }
 }
 
-/// Offer the fix? Yes if the re-listen heard the new word, or, when it couldn't (the engine only
-/// boosts a word the model has started writing), if the two sound alike. Returns why, for the log.
+/// Offer the fix? Yes if the re-listen heard the new word. If it couldn't (the engine only boosts a
+/// word the model has started writing), yes if the new word looks like a name or term and sounds
+/// like the old one. Ordinary words never take that path: for a grammar fix ("is" -> "was") the
+/// audio check fails because the audio really says "is". Returns why, for the log.
 pub fn judge(c: &Correction, pasted: &str, retranscribed: &str) -> Option<&'static str> {
     if verified(c, pasted, retranscribed) {
         Some("heard in the audio")
-    } else if sounds_alike(&c.from, &c.to) {
+    } else if looks_like_a_name(&c.to, starts_sentence(pasted, &c.from)) && sounds_alike(&c.from, &c.to) {
         Some("sounds alike")
     } else {
         None
+    }
+}
+
+/// A name or term, not an ordinary word: a digit, a capital inside a word ("GitHub", "iPhone"), or a
+/// capital first letter that isn't just because it starts a sentence.
+fn looks_like_a_name(to: &str, at_sentence_start: bool) -> bool {
+    to.split_whitespace().enumerate().any(|(i, w)| {
+        let mut chars = w.chars();
+        let first_upper = chars.next().is_some_and(char::is_uppercase);
+        let inner_upper = chars.any(char::is_uppercase);
+        w.chars().any(|c| c.is_ascii_digit()) || inner_upper || (first_upper && !(i == 0 && at_sentence_start))
+    })
+}
+
+/// Does `word` first appear at the start of a sentence in `text`?
+fn starts_sentence(text: &str, word: &str) -> bool {
+    match text.find(word) {
+        Some(i) => text[..i].trim_end().chars().next_back().is_none_or(|c| matches!(c, '.' | '!' | '?')),
+        None => false,
     }
 }
 
@@ -258,6 +279,43 @@ mod tests {
         assert_eq!(judge(&tauri, pasted, "We are building it with Tauri."), Some("heard in the audio"));
         let style = Correction { from: "big".into(), to: "large".into() };
         assert_eq!(judge(&style, "a big box", "a big box"), None);
+    }
+
+    #[test]
+    fn grammar_and_spelling_fixes_are_never_offered_as_sounding_alike() {
+        // The audio still says the original word, so only the fallback could let these through.
+        let pairs = [
+            ("is", "was"), ("has", "was"), ("this", "these"), ("that", "what"), ("then", "than"),
+            ("their", "there"), ("were", "where"), ("to", "too"), ("of", "off"), ("your", "you're"),
+            ("walk", "walked"), ("run", "running"), ("make", "makes"), ("user", "users"),
+            ("big", "bigger"), ("want", "wanted"), ("send", "sent"), ("could", "would"),
+            ("get", "got"), ("now", "new"), ("the", "they"), ("accept", "except"), ("form", "from"),
+            ("not", "note"), ("one", "won"), ("for", "four"), ("will", "we'll"),
+        ];
+        for (from, to) in pairs {
+            let c = Correction { from: from.into(), to: to.into() };
+            let pasted = format!("so {from} it goes");
+            assert_eq!(judge(&c, &pasted, &pasted), None, "{from} -> {to}");
+        }
+        // Capitalised only because it starts the sentence: still a grammar fix.
+        let c = Correction { from: "Is".into(), to: "Was".into() };
+        assert_eq!(judge(&c, "Is it done? Yes.", "Is it done? Yes."), None);
+        let c = Correction { from: "Then".into(), to: "Than".into() };
+        assert_eq!(judge(&c, "Done. Then more.", "Done. Then more."), None);
+    }
+
+    #[test]
+    fn names_and_terms_still_get_the_fallback() {
+        for (from, to, pasted) in [
+            ("Atari", "Tauri", "We are building it with Atari."),
+            ("Siaban", "Siobhan", "Ask Siaban about it."),
+            ("type script", "TypeScript", "Written in type script now."),
+            ("git hub", "GitHub", "Push it to git hub today."),
+            ("Lagiwa's", "Logiwa's", "Check Lagiwa's API."),
+        ] {
+            let c = Correction { from: from.into(), to: to.into() };
+            assert_eq!(judge(&c, pasted, pasted), Some("sounds alike"), "{from} -> {to}");
+        }
     }
 
     #[test]
