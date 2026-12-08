@@ -42,6 +42,10 @@ pub struct DictationResult {
     pub total_ms: u64,
     /// False when the transcript was left on the clipboard instead (focus moved, input blocked).
     pub pasted: bool,
+    /// Foreground process at key-down, e.g. "slack.exe".
+    pub app: Option<String>,
+    /// The recording, 16 kHz mono (saved to history only when the user turned audio saving on).
+    pub samples: Vec<f32>,
 }
 
 pub type StateListener = Box<dyn FnMut(&'static str) + Send>;
@@ -153,7 +157,18 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             asr_ms,
             total_ms: released.elapsed().as_millis() as u64,
             pasted: outcome == PasteOutcome::Pasted,
+            app: target.process_name.clone(),
+            samples,
         })
+    }
+
+    /// Re-transcribes saved audio (Retry) with the given dictionary, without pasting. Refused while
+    /// a dictation is in progress so the hotkey is never kept waiting on the model.
+    pub fn retranscribe(&mut self, samples: &[f32], vocabulary: &[String]) -> anyhow::Result<String> {
+        if !matches!(self.state, State::Idle) {
+            anyhow::bail!("Finish dictating first");
+        }
+        Ok(self.transcriber.transcribe(samples, vocabulary)?.trim().to_string())
     }
 }
 
@@ -338,6 +353,38 @@ mod tests {
         hold(&mut d, None, 80);
         hold(&mut d, None, 80);
         assert_eq!(*seen.lock().unwrap(), vec![vec!["Medusa".to_string()], vec!["Medusa".to_string(), "Tauri".to_string()]]);
+    }
+
+    #[test]
+    fn result_carries_samples_and_app() {
+        let (mut d, _) = dictation("Hello world.");
+        let r = hold(&mut d, Some("notepad.exe"), 80).expect("a result");
+        assert_eq!(r.samples.len(), 16_000);
+        assert_eq!(r.app.as_deref(), Some("notepad.exe"));
+    }
+
+    #[test]
+    fn retranscribe_when_idle_uses_given_vocabulary_and_does_not_paste() {
+        let log: Log = Default::default();
+        let seen: Arc<Mutex<Vec<Vec<String>>>> = Default::default();
+        let mut d = Dictation::new(FakeRecorder(log.clone()), VocabTranscriber(seen.clone()), FakePaster(log.clone(), PasteOutcome::Pasted), MIN_PRESS);
+        let text = d.retranscribe(&[0.0; 160], &["Medusa".to_string()]).unwrap();
+        assert_eq!(text, "Hello.");
+        assert_eq!(*seen.lock().unwrap(), vec![vec!["Medusa".to_string()]]);
+        assert!(log.lock().unwrap().is_empty(), "no recording, no paste");
+        assert!(matches!(d.state(), State::Idle));
+    }
+
+    #[test]
+    fn retranscribe_refuses_while_recording() {
+        let (mut d, log) = dictation("Hello world.");
+        d.on_ptt_down(tgt("notepad.exe"));
+        let err = d.retranscribe(&[0.0; 160], &[]).unwrap_err();
+        assert!(err.to_string().contains("Finish dictating first"), "{err}");
+        std::thread::sleep(Duration::from_millis(80));
+        let r = d.on_ptt_up().expect("dictation still completes");
+        assert!(r.pasted);
+        assert_eq!(log.lock().unwrap().iter().filter(|l| *l == "asr").count(), 1);
     }
 
     #[test]
