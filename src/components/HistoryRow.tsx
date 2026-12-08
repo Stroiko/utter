@@ -55,7 +55,8 @@ export function HistoryRow({ entry, onChange, onDeleted, onMarkForTesting }: Pro
     if (fixing === null || !draft.trim()) return;
     try {
       const updated = await history.fixWord(entry.id, fixing, draft);
-      const word = draft.trim().replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, "");
+      // Same edges the backend strips (history/edit.rs), so "C++" and ".NET" show as saved.
+      const word = draft.trim().replace(/^["'([{“‘]+/u, "").replace(/[.,;:!?"')\]}”’]+$/u, "").trim();
       onChange(updated);
       setFixing(null);
       setDraft("");

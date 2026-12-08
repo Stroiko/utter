@@ -18,6 +18,12 @@ fn remove_file(audio_dir: &Path, name: &str) -> bool {
     }
 }
 
+/// Only names Utter writes (`<id>.wav`), so a folder that also holds the user's own recordings is
+/// never swept.
+fn is_utter_clip_name(name: &str) -> bool {
+    name.strip_suffix(".wav").is_some_and(|stem| !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Deletes clips older than 7 days that aren't marked for testing, and any `.wav` in `audio_dir`
 /// that no dictation references (left by a crash or a deleted row). Returns files deleted.
 pub fn purge_audio(store: &Store, audio_dir: &Path, now: i64) -> anyhow::Result<usize> {
@@ -38,7 +44,7 @@ pub fn purge_audio(store: &Store, audio_dir: &Path, now: i64) -> anyhow::Result<
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.to_ascii_lowercase().ends_with(".wav") && !referenced.contains(&name) {
+        if is_utter_clip_name(&name) && !referenced.contains(&name) {
             deleted += remove_file(audio_dir, &name) as usize;
         }
     }
@@ -106,9 +112,11 @@ mod tests {
         let kept = clip(&s, &dir.0, NOW);
         std::fs::write(dir.0.join("999.wav"), b"x").unwrap();
         std::fs::write(dir.0.join("notes.txt"), b"x").unwrap();
+        std::fs::write(dir.0.join("my song.wav"), b"x").unwrap();
         assert_eq!(purge_audio(&s, &dir.0, NOW).unwrap(), 1);
         assert!(!dir.0.join("999.wav").exists());
         assert!(dir.0.join("notes.txt").exists());
+        assert!(dir.0.join("my song.wav").exists(), "only files Utter could have written are swept");
         assert!(has_file(&dir.0, kept));
     }
 

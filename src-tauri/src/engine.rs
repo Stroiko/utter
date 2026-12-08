@@ -10,6 +10,10 @@ use crate::hotkey::HotkeyEvent;
 
 pub const RETRY_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Longest clip Retry accepts (60 s at 16 kHz). Retry runs on the dictation thread, so this bounds
+/// how long a queued hotkey press can wait (about 2–3 s of model time on CPU).
+pub const MAX_RETRY_SAMPLES: usize = 60 * 16_000;
+
 pub enum Work {
     Hotkey(HotkeyEvent),
     /// Transcribe saved audio with the current dictionary and reply with the text.
@@ -29,6 +33,9 @@ impl Engine {
 
     /// Blocks until the dictation thread replies (at most `RETRY_TIMEOUT`).
     pub fn retranscribe(&self, samples: Vec<f32>) -> anyhow::Result<String> {
+        if samples.len() > MAX_RETRY_SAMPLES {
+            return Err(anyhow!("Retry works on dictations up to 60 seconds"));
+        }
         let (reply, rx) = mpsc::channel();
         self.tx
             .send(Work::Retranscribe { samples, reply })
@@ -55,6 +62,15 @@ mod tests {
         });
         assert_eq!(Engine::new(tx).retranscribe(vec![0.0; 3]).unwrap(), "3 samples");
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn retranscribe_refuses_clips_longer_than_the_retry_limit_without_queueing() {
+        let (tx, rx) = mpsc::channel();
+        let samples = vec![0.0; MAX_RETRY_SAMPLES + 1];
+        let err = Engine::new(tx).retranscribe(samples).unwrap_err();
+        assert!(err.to_string().contains("60 seconds"), "{err}");
+        assert!(rx.try_recv().is_err(), "nothing queued for the dictation thread");
     }
 
     #[test]

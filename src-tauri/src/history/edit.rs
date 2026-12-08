@@ -45,8 +45,19 @@ pub fn mark_for_testing(store: &Store, id: i64, on: bool, reference: Option<&str
     entry(store, id)
 }
 
-fn is_edge_punct(c: char) -> bool {
-    c.is_ascii_punctuation()
+/// Punctuation that can open a word but isn't part of it. Symbols like `.` `#` `+` are left alone so
+/// ".NET", "C#" and "C++" survive.
+fn is_leading_punct(c: char) -> bool {
+    matches!(c, '"' | '\'' | '(' | '[' | '{' | '“' | '‘')
+}
+
+/// Punctuation that can close a word but isn't part of it (sentence marks, closing quotes).
+fn is_trailing_punct(c: char) -> bool {
+    matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | ')' | ']' | '}' | '”' | '’')
+}
+
+fn strip_edges(s: &str) -> &str {
+    s.trim_start_matches(is_leading_punct).trim_end_matches(is_trailing_punct)
 }
 
 /// Replaces the `index`-th whitespace-separated word of `text`, keeping the punctuation around it
@@ -54,17 +65,17 @@ fn is_edge_punct(c: char) -> bool {
 /// to add to the dictionary (the replacement without surrounding punctuation). `None` when `index`
 /// is out of range or the replacement has no letters or digits left.
 pub fn replace_word(text: &str, index: usize, replacement: &str) -> Option<(String, String)> {
-    let dictionary_word = replacement.trim().trim_matches(is_edge_punct).trim();
+    let dictionary_word = strip_edges(replacement.trim()).trim();
     if dictionary_word.is_empty() {
         return None;
     }
     let mut words: Vec<String> = text.split_whitespace().map(String::from).collect();
     let token = words.get(index)?;
-    let core = token.trim_matches(is_edge_punct);
+    let core = strip_edges(token);
     let new_token = if core.is_empty() {
         dictionary_word.to_string()
     } else {
-        let start = token.find(core).unwrap_or(0);
+        let start = token.len() - token.trim_start_matches(is_leading_punct).len();
         format!("{}{}{}", &token[..start], dictionary_word, &token[start + core.len()..])
     };
     words[index] = new_token;
@@ -134,6 +145,14 @@ mod tests {
         assert_eq!(replace_word("On the reducibility, because", 2, "Medusa"), pair("On the Medusa, because", "Medusa"));
         assert_eq!(replace_word("(tori) works.", 0, "Tauri"), pair("(Tauri) works.", "Tauri"));
         assert_eq!(replace_word("Ask siobin.", 1, " Siobhan. "), pair("Ask Siobhan.", "Siobhan"));
+    }
+
+    #[test]
+    fn replace_word_keeps_symbols_that_are_part_of_tech_names() {
+        assert_eq!(replace_word("I write see plus plus", 2, "C++"), pair("I write C++ plus plus", "C++"));
+        assert_eq!(replace_word("use c#.", 1, "C#"), pair("use C#.", "C#"));
+        assert_eq!(replace_word("built on dot net", 2, ".NET"), pair("built on .NET net", ".NET"));
+        assert_eq!(replace_word("in c++, mostly", 1, "C++"), pair("in C++, mostly", "C++"));
     }
 
     #[test]

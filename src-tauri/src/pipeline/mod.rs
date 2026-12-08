@@ -104,6 +104,12 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
     }
 
     pub fn on_ptt_down(&mut self, target: Target) {
+        self.on_ptt_down_at(target, Instant::now())
+    }
+
+    /// `at` is when the key went down. The press length (for `min_press`) counts from then, even
+    /// if the event was handled late because the thread was busy (e.g. with a Retry).
+    pub fn on_ptt_down_at(&mut self, target: Target, at: Instant) {
         if !matches!(self.state, State::Idle) {
             return;
         }
@@ -111,7 +117,7 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             log::error!("could not start recording: {e:#}");
             return;
         }
-        self.set_state(State::Recording { started: Instant::now(), target });
+        self.set_state(State::Recording { started: at, target });
     }
 
     pub fn on_abort(&mut self) {
@@ -249,6 +255,15 @@ mod tests {
             vec!["rec.start", "rec.stop", "asr", "paste(Hello world., Some(\"notepad.exe\"))"]
         );
         assert!(matches!(d.state(), State::Idle));
+    }
+
+    #[test]
+    fn press_length_counts_from_the_key_down_time_not_when_it_was_handled() {
+        // Key went down 600 ms ago but the event was handled late (thread busy with a Retry).
+        let (mut d, _) = dictation("Hello world.");
+        d.on_ptt_down_at(tgt("notepad.exe"), Instant::now() - Duration::from_millis(600));
+        let r = d.on_ptt_up();
+        assert!(r.is_some(), "a real press must not be discarded as accidental");
     }
 
     #[test]

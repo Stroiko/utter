@@ -131,10 +131,10 @@ fn dictation_loop(app: AppHandle, store: Arc<Store>, work_tx: Sender<Work>, work
         };
         log::info!("hotkey: {:?}", event.output);
         match event.output {
-            ChordOutput::PttDown => dictation.on_ptt_down(Target {
-                process_name: foreground::process_name_of(event.foreground),
-                window: event.foreground,
-            }),
+            ChordOutput::PttDown => dictation.on_ptt_down_at(
+                Target { process_name: foreground::process_name_of(event.foreground), window: event.foreground },
+                event.at,
+            ),
             ChordOutput::PttAbort => dictation.on_abort(),
             ChordOutput::PttUp => {
                 if let Some(r) = dictation.on_ptt_up() {
