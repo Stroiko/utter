@@ -166,6 +166,10 @@ fn watch(store: &Store, req: &WatchRequest, superseded: &dyn Fn() -> bool) -> Op
         }
         let text = field.read();
         if let Step::Done(c) = session.observe(text.as_deref(), Instant::now()) {
+            if c.is_none() {
+                let why = if session.saw_edit() { "the edit wasn't a swap of 1-3 words" } else { "no edit" };
+                log::info!("corrections: watch ended ({why})");
+            }
             return c;
         }
     }

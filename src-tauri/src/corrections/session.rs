@@ -54,6 +54,11 @@ impl Session {
         None
     }
 
+    /// Did the user change the pasted text at all (for the log: "no edit" vs "not a word fix")?
+    pub fn saw_edit(&self) -> bool {
+        self.last_edit.is_some()
+    }
+
     fn finish(&self) -> Step {
         Step::Done(self.last_edit.as_deref().and_then(|e| find_correction(&self.pasted, e)))
     }
@@ -123,6 +128,16 @@ mod tests {
 
     fn medusa() -> Option<Correction> {
         Some(Correction { from: "reducibility".into(), to: "Medusa".into() })
+    }
+
+    #[test]
+    fn saw_edit_tells_no_change_from_a_rewrite() {
+        let t0 = Instant::now();
+        let mut f = FakeField::new(&[Some("Hi. On the reducibility build.")]);
+        let mut s = start(&mut f, t0);
+        assert!(!s.saw_edit());
+        assert_eq!(s.observe(Some("Hi. Something else entirely, rewritten."), t0 + POLL_EVERY), Step::Continue);
+        assert!(s.saw_edit());
     }
 
     #[test]
