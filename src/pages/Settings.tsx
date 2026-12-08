@@ -20,6 +20,15 @@ export function Settings() {
     }
   }
 
+  async function setLearnCorrections(on: boolean) {
+    try {
+      setSettings(await api.setLearnCorrections(on));
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   return (
     <section className="page settings">
       <header className="page-head">
@@ -59,6 +68,27 @@ export function Settings() {
           </button>
         </div>
       )}
+      <div className="setting">
+        <div>
+          <label htmlFor="learn-corrections" className="setting-name">
+            Learn from my corrections
+          </label>
+          <p className="setting-help">
+            After Utter pastes, it watches only that text for 30 seconds. If you retype a word, it offers to add it
+            to your dictionary. Nothing is saved unless you click Add.
+          </p>
+        </div>
+        <button
+          id="learn-corrections"
+          role="switch"
+          aria-checked={settings?.learn_corrections ?? false}
+          className="switch"
+          disabled={!settings}
+          onClick={() => settings && setLearnCorrections(!settings.learn_corrections)}
+        >
+          <span className="switch-knob" />
+        </button>
+      </div>
       {error && (
         <p className="form-error" role="alert">
           {error}

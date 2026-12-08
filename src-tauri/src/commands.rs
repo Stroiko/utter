@@ -102,11 +102,20 @@ pub fn history_retry(db: Db, engine: State<Engine>, id: i64) -> Result<String, S
 #[derive(Serialize)]
 pub struct Settings {
     pub save_audio: bool,
+    pub learn_corrections: bool,
 }
 
 #[tauri::command]
 pub fn settings_get(db: Db) -> Result<Settings, String> {
-    Ok(Settings { save_audio: db.save_audio().map_err(err)? })
+    Ok(Settings { save_audio: db.save_audio().map_err(err)?, learn_corrections: db.learn_corrections().map_err(err)? })
+}
+
+/// Off stops watching pasted text, including a watch already running.
+#[tauri::command]
+pub fn settings_set_learn_corrections(db: Db, on: bool) -> Result<Settings, String> {
+    db.set_learn_corrections(on).map_err(err)?;
+    log::info!("settings: learn from corrections {}", if on { "on" } else { "off" });
+    settings_get(db)
 }
 
 /// Turning audio saving off deletes every saved clip not marked for testing.

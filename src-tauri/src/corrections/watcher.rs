@@ -136,6 +136,10 @@ fn watch(store: &Store, req: &WatchRequest, superseded: &dyn Fn() -> bool) -> Op
         if !pause(POLL_EVERY, superseded) {
             return None;
         }
+        if !matches!(store.learn_corrections(), Ok(true)) {
+            log::info!("corrections: off");
+            return None;
+        }
         let text = field.read();
         if let Step::Done(c) = session.observe(text.as_deref(), Instant::now()) {
             return c;

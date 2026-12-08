@@ -76,12 +76,15 @@ export function onDictation(handler: (entry: HistoryEntry) => void): Promise<Unl
 
 export interface Settings {
   save_audio: boolean;
+  /** Watch pasted text for a retyped word and offer to add it. On by default. */
+  learn_corrections: boolean;
 }
 
 export const settings = {
   get: () => invoke<Settings>("settings_get"),
   /** Turning it off deletes saved clips that aren't marked for testing. */
   setSaveAudio: (on: boolean) => invoke<Settings>("settings_set_save_audio", { on }),
+  setLearnCorrections: (on: boolean) => invoke<Settings>("settings_set_learn_corrections", { on }),
 };
 
 /** A word the user fixed after a paste, checked against the audio. */

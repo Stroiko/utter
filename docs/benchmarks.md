@@ -109,6 +109,12 @@ length plus whether a typed test phrase is present (never the text itself).
 Prompt window: a Tauri window built with `focusable(false)`, `focused(false)`, always on top and no
 decorations, shown while Notepad had focus. Notepad stayed in front and kept receiving keystrokes.
 
+Automated check (Task 5, `corrections::uia` tests): the real UI Automation reader against an
+off-screen edit box the test owns (no keystrokes, no other app). A retyped word is caught, a field
+that doesn't contain the paste is never watched, and a password box is never read.
+
+Prompt seen working end to end in: _pending the hand check (Notepad, then Slack or a browser)._
+
 ## Paste matrix
 
 Not tested yet (M1 Task 6).

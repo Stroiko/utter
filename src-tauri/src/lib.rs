@@ -69,6 +69,7 @@ pub fn run() {
             commands::history_retry,
             commands::settings_get,
             commands::settings_set_save_audio,
+            commands::settings_set_learn_corrections,
             commands::suggestion_current,
             commands::suggestion_accept,
             commands::suggestion_dismiss
