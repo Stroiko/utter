@@ -131,7 +131,7 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
         let samples = self.recorder.stop().map_err(|e| log::error!("stop recording: {e:#}")).ok()?;
         let audio_ms = samples.len() as u64 * 1000 / 16_000;
         let asr_start = Instant::now();
-        let text = self.transcriber.transcribe(&samples).map_err(|e| log::error!("transcribe: {e:#}")).ok()?;
+        let text = self.transcriber.transcribe(&samples, &[]).map_err(|e| log::error!("transcribe: {e:#}")).ok()?;
         let asr_ms = asr_start.elapsed().as_millis() as u64;
         let text = text.trim().to_string();
         if text.is_empty() {
@@ -177,7 +177,7 @@ mod tests {
 
     struct FakeTranscriber(Log, &'static str);
     impl Transcriber for FakeTranscriber {
-        fn transcribe(&mut self, _: &[f32]) -> anyhow::Result<String> {
+        fn transcribe(&mut self, _: &[f32], _: &[String]) -> anyhow::Result<String> {
             self.0.lock().unwrap().push("asr".into());
             Ok(self.1.to_string())
         }

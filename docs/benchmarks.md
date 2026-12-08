@@ -37,6 +37,16 @@ CPU only, median of 10 runs after a warm-up.
 
 With the vocabulary, sample-en.wav is unchanged on both GGUF models (exact transcript).
 
+## Idle RAM in the app (`pnpm tauri dev`, 20 s after "ready", no dictation yet)
+
+| Date | Engine | Startup to ready | Working set | Private |
+|---|---|---|---|---|
+| 2026-12-07 | ONNX int8 (M1) | ~1,000 ms | 733 MB | n/a |
+| 2026-12-07 | transcribe.cpp Q5_K_M (M2a) | **189 ms** | **508 MB** | 330 MB |
+
+Debug build of Utter's own code (dependencies optimized). Re-measure on the release installer before
+quoting on camera.
+
 ## End-to-end (key release → text pasted)
 
 `pnpm tauri dev` (dependencies built with opt-level 3), CPU, Kevin's real mic, pasting into Notepad.
