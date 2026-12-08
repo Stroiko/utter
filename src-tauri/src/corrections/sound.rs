@@ -58,7 +58,8 @@ fn similarity(a: &str, b: &str) -> f32 {
 /// Would someone hearing `from` plausibly have said `to`?
 pub fn sounds_alike(from: &str, to: &str) -> bool {
     let (a, b) = (letters(from), letters(to));
-    if b.chars().count() < 3 || a == b {
+    // Only the case changed: not a mishearing. ("type script" -> "TypeScript" is a real fix.)
+    if b.chars().count() < 3 || from.trim().to_lowercase() == to.trim().to_lowercase() {
         return false;
     }
     let (sa, sb) = (skeleton(&a), skeleton(&b));
@@ -96,6 +97,7 @@ mod tests {
         assert!(!sounds_alike("reducibility", "Medusa"));
         assert!(!sounds_alike("box", "ox"), "too short to tell");
         assert!(!sounds_alike("Tauri", "tauri"), "only case changed");
+        assert!(sounds_alike("type script", "TypeScript"), "joined term is a real fix");
     }
 
     #[test]
