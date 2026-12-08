@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use super::diff::Correction;
+use super::sound::sounds_alike;
 use super::session::{Field, Session, Step, POLL_EVERY};
 use super::uia;
 use crate::engine::Engine;
@@ -188,19 +189,33 @@ fn check(engine: &Engine, store: &Store, declined: &Declined, req: &WatchRequest
         return None;
     }
     match engine.retranscribe_with(req.samples.to_vec(), vec![c.to.clone()]) {
-        Ok(text) if verified(&c, &req.pasted, &text) => {
-            log::info!("corrections: candidate ({words} word(s)) verified");
-            *next_id += 1;
-            Some(Suggestion { id: *next_id, dictation_id: req.dictation_id, from: c.from, to: c.to })
-        }
-        Ok(_) => {
-            log::info!("corrections: candidate ({words} word(s)) rejected by the audio check");
-            None
-        }
+        Ok(text) => match judge(&c, &req.pasted, &text) {
+            Some(why) => {
+                log::info!("corrections: candidate ({words} word(s)) accepted ({why})");
+                *next_id += 1;
+                Some(Suggestion { id: *next_id, dictation_id: req.dictation_id, from: c.from, to: c.to })
+            }
+            None => {
+                log::info!("corrections: candidate ({words} word(s)) rejected (not heard, doesn't sound alike)");
+                None
+            }
+        },
         Err(e) => {
             log::info!("corrections: candidate ({words} word(s)) skipped; check failed: {e:#}");
             None
         }
+    }
+}
+
+/// Offer the fix? Yes if the re-listen heard the new word, or, when it couldn't (the engine only
+/// boosts a word the model has started writing), if the two sound alike. Returns why, for the log.
+pub fn judge(c: &Correction, pasted: &str, retranscribed: &str) -> Option<&'static str> {
+    if verified(c, pasted, retranscribed) {
+        Some("heard in the audio")
+    } else if sounds_alike(&c.from, &c.to) {
+        Some("sounds alike")
+    } else {
+        None
     }
 }
 
@@ -233,6 +248,16 @@ mod tests {
         assert!(!verified(&c("Medusa"), PASTED, "Review the reducibility build."));
         let cc = Correction { from: "cloud code".into(), to: "Claude Code".into() };
         assert!(verified(&cc, "Open cloud code now.", "Open Claude Code now."));
+    }
+
+    #[test]
+    fn judge_falls_back_to_sounds_alike() {
+        let tauri = Correction { from: "Atari".into(), to: "Tauri".into() };
+        let pasted = "We are building it with Atari.";
+        assert_eq!(judge(&tauri, pasted, pasted), Some("sounds alike"), "the engine can't re-hear it");
+        assert_eq!(judge(&tauri, pasted, "We are building it with Tauri."), Some("heard in the audio"));
+        let style = Correction { from: "big".into(), to: "large".into() };
+        assert_eq!(judge(&style, "a big box", "a big box"), None);
     }
 
     #[test]
