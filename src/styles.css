@@ -65,16 +65,18 @@ input {
   display: flex;
   flex-direction: column;
   gap: 24px;
-  padding: 22px 14px 18px;
+  padding: 0 14px 18px;
   background: var(--surface);
   border-right: 1px solid var(--line);
 }
 
+/* Level with the 40 px title strip, and part of the window's drag area. */
 .wordmark {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 10px;
+  height: 56px;
+  padding: 8px 10px 0;
   font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif;
   font-size: var(--step-1);
   font-weight: 650;
@@ -818,8 +820,8 @@ input {
   .sidebar-foot {
     display: none;
   }
-  .main {
-    padding: 28px 16px 48px;
+  .main-body {
+    padding: 4px 16px 48px;
   }
   .page.home {
     grid-template-columns: 1fr;

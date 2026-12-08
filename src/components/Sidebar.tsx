@@ -38,7 +38,7 @@ const NAV: { id: PageId; label: string; icon: ReactNode }[] = [
 export function Sidebar({ page, onNavigate }: { page: PageId; onNavigate: (p: PageId) => void }) {
   return (
     <nav className="sidebar" aria-label="Main">
-      <div className="wordmark" aria-label="Utter">
+      <div className="wordmark" aria-label="Utter" data-tauri-drag-region="deep">
         <span className="wordmark-bars" aria-hidden="true">
           <i /> <i /> <i /> <i />
         </span>

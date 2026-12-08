@@ -16,6 +16,9 @@
         "title": "Utter",
         "backgroundColor": "#191723",
         "decorations": false,
+        "visible": false,
+        "minWidth": 760,
+        "minHeight": 480,
         "width": 1100,
         "height": 720
       }

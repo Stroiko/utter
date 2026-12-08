@@ -15,7 +15,7 @@ export function TitleBar() {
     // Also catches maximise by double-click, Win+Up or snapping, not just our button.
     const off = win.onResized(sync);
     return () => {
-      off.then((f) => f());
+      off.then((f) => f()).catch(() => {});
     };
   }, []);
 

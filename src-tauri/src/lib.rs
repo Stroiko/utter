@@ -37,6 +37,12 @@ pub fn run() {
 
     tauri::Builder::default()
         .setup(|app| {
+            // The main window starts hidden so its Windows border never paints; show it once
+            // the border is off.
+            if let Some(main) = app.get_webview_window("main") {
+                window_frame::hide_border(&main);
+                main.show()?;
+            }
             let handle = app.handle().clone();
             app.manage(AppErrors::default());
             let store = Arc::new(open_store(&handle));
@@ -46,9 +52,6 @@ pub fn run() {
             app.manage(engine.clone());
             let declined = Declined::default();
             app.manage(Suggestions::new(declined.clone()));
-            if let Some(main) = app.get_webview_window("main") {
-                window_frame::hide_border(&main);
-            }
             corrections::suggest::create_window(&handle)?;
             indicator::create_window(&handle)?;
             let prompt = handle.clone();
