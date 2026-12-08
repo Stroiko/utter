@@ -12,8 +12,12 @@ use serde::Serialize;
 use super::diff::Correction;
 use super::session::{Field, Session, Step, POLL_EVERY};
 use super::uia;
-use crate::engine::{Engine, MAX_RETRY_SAMPLES};
+use crate::engine::Engine;
 use crate::store::Store;
+
+/// Only dictations up to 20 s are watched. The audio check runs on the dictation thread, so a
+/// hotkey press during it waits; on CPU this keeps that wait under about a second.
+pub const MAX_CHECK_SAMPLES: usize = 20 * 16_000;
 
 /// Wait after a paste before looking at the field (the paste lands, the clipboard is restored).
 const SETTLE: Duration = Duration::from_millis(500);
@@ -46,14 +50,23 @@ pub fn should_verify(c: &Correction, dictionary: &[String], declined: &HashSet<S
     !declined.contains(&to) && !dictionary.iter().any(|w| w.to_lowercase() == to)
 }
 
-/// Did re-transcribing with the word boosted produce it, as a whole word, with the user's casing?
-pub fn verified(c: &Correction, retranscribed: &str) -> bool {
+/// Whole-word, case-sensitive occurrences of `word` in `text`.
+fn count_word(text: &str, word: &str) -> usize {
     let is_word_char = |ch: char| ch.is_alphanumeric() || ch == '\'' || ch == '-';
-    retranscribed.match_indices(c.to.as_str()).any(|(i, m)| {
-        let before = retranscribed[..i].chars().next_back();
-        let after = retranscribed[i + m.len()..].chars().next();
-        !before.is_some_and(is_word_char) && !after.is_some_and(is_word_char)
-    })
+    text.match_indices(word)
+        .filter(|(i, m)| {
+            let before = text[..*i].chars().next_back();
+            let after = text[i + m.len()..].chars().next();
+            !before.is_some_and(is_word_char) && !after.is_some_and(is_word_char)
+        })
+        .count()
+}
+
+/// Did re-transcribing with the word boosted hear the new word *in place of* the old one? The new
+/// word (with the user's casing) must appear more often than in the paste, and the old one less.
+/// A style edit ("the" -> "a") fails: the audio still says "the".
+pub fn verified(c: &Correction, pasted: &str, retranscribed: &str) -> bool {
+    count_word(retranscribed, &c.to) > count_word(pasted, &c.to) && count_word(retranscribed, &c.from) < count_word(pasted, &c.from)
 }
 
 pub struct Watcher {
@@ -155,12 +168,12 @@ fn check(engine: &Engine, store: &Store, declined: &Declined, req: &WatchRequest
         let declined = declined.lock().unwrap_or_else(|e| e.into_inner());
         !should_verify(&c, &dictionary, &declined)
     };
-    if skip || req.samples.len() > MAX_RETRY_SAMPLES {
+    if skip || req.samples.len() > MAX_CHECK_SAMPLES {
         log::info!("corrections: candidate ({words} word(s)) skipped");
         return None;
     }
     match engine.retranscribe_with(req.samples.to_vec(), vec![c.to.clone()]) {
-        Ok(text) if verified(&c, &text) => {
+        Ok(text) if verified(&c, &req.pasted, &text) => {
             log::info!("corrections: candidate ({words} word(s)) verified");
             *next_id += 1;
             Some(Suggestion { id: *next_id, dictation_id: req.dictation_id, from: c.from, to: c.to })
@@ -194,13 +207,25 @@ mod tests {
         assert!(!should_verify(&c("Tauri"), &dict, &declined), "declined this session");
     }
 
+    const PASTED: &str = "Review the reducibility build.";
+
     #[test]
     fn verified_needs_whole_word_case_sensitive_match() {
-        assert!(verified(&c("Medusa"), "Review the Medusa build."));
-        assert!(verified(&c("Medusa"), "Medusa, then ship."));
-        assert!(!verified(&c("Medusa"), "Review the Medusas build."));
-        assert!(!verified(&c("Medusa"), "Review the medusa build."));
-        assert!(!verified(&c("Medusa"), "Review the reducibility build."));
-        assert!(verified(&c("Claude Code"), "Open Claude Code now."));
+        assert!(verified(&c("Medusa"), PASTED, "Review the Medusa build."));
+        assert!(verified(&c("Medusa"), "reducibility, then ship.", "Medusa, then ship."));
+        assert!(!verified(&c("Medusa"), PASTED, "Review the Medusas build."));
+        assert!(!verified(&c("Medusa"), PASTED, "Review the medusa build."));
+        assert!(!verified(&c("Medusa"), PASTED, "Review the reducibility build."));
+        let cc = Correction { from: "cloud code".into(), to: "Claude Code".into() };
+        assert!(verified(&cc, "Open cloud code now.", "Open Claude Code now."));
+    }
+
+    #[test]
+    fn verified_needs_the_new_word_to_replace_the_old_one() {
+        // "the" -> "a" when "a" is already in the sentence: the audio still says "the".
+        let a = Correction { from: "the".into(), to: "a".into() };
+        assert!(!verified(&a, "put the box in a corner", "put the box in a corner"));
+        // The boosted word shows up, but the old word is still heard too.
+        assert!(!verified(&c("Medusa"), PASTED, "Review the reducibility Medusa build."));
     }
 }

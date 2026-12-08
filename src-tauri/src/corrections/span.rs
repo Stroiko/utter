@@ -53,7 +53,8 @@ fn find_last_loose(field: &str, pasted: &str) -> Option<(usize, usize)> {
             }
             pos += rest.len() - trimmed.len() + w.len();
         }
-        if ok {
+        // The last word must end there ("build" is not the start of "builder").
+        if ok && !field[pos..].chars().next().is_some_and(char::is_alphanumeric) {
             found = Some((start, pos));
         }
     }
@@ -100,6 +101,14 @@ mod tests {
     use super::*;
 
     const PASTED: &str = "On the reducibility build.";
+
+    #[test]
+    fn loose_match_needs_a_word_boundary_at_the_end() {
+        assert_eq!(find_last_loose("ship the
+builder now", "ship the build"), None);
+        assert_eq!(find_last_loose("ship the
+build now", "ship the build"), Some((0, 14)));
+    }
 
     #[test]
     fn anchor_then_locate_unchanged_returns_pasted() {

@@ -136,21 +136,26 @@ pub fn suggestion_current(suggestions: State<Suggestions>) -> Option<Suggestion>
     suggestions.showing()
 }
 
-/// "Add": the word goes into the dictionary and the dictation's text gets the fix.
+/// "Add": the word goes into the dictionary and the dictation's text gets the fix. On an error the
+/// prompt stays up to show it, unless the suggestion is gone anyway.
 #[tauri::command]
 pub fn suggestion_accept(app: AppHandle, db: Db, suggestions: State<Suggestions>, id: u64) -> Result<(), String> {
-    suggest::hide(&app);
-    suggestions.accept(&db, id).map_err(err)?;
+    let result = suggestions.accept(&db, id);
+    if result.is_ok() || suggestions.showing().is_none() {
+        suggest::hide(&app);
+    }
+    result.map_err(err)?;
     log::info!("corrections: suggestion #{id} added to the dictionary");
     let _ = app.emit("utter://dictionary-changed", ());
     Ok(())
 }
 
-/// "Not now": the word isn't offered again this session.
+/// "Not now": the word isn't offered again this session. A newer prompt that replaced this one
+/// stays up.
 #[tauri::command]
 pub fn suggestion_dismiss(app: AppHandle, suggestions: State<Suggestions>, id: u64) {
-    suggest::hide(&app);
     if suggestions.dismiss(id).is_some() {
+        suggest::hide(&app);
         log::info!("corrections: suggestion #{id} declined");
     }
 }

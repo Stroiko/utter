@@ -63,7 +63,8 @@ impl Field for UiaField {
                 None => self.value_pattern().and_then(|vp| vp.CurrentValue().ok()).map(|s| s.to_string()),
             }
         }?;
-        (text.chars().count() <= MAX_FIELD_CHARS).then_some(text)
+        // UI Automation counts UTF-16 units, so measure the same way.
+        (text.encode_utf16().count() <= MAX_FIELD_CHARS).then_some(text)
     }
 }
 

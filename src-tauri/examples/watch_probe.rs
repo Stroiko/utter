@@ -1,6 +1,6 @@
 //! Checks the correction watch against a real app: captures the focused field of the foreground
 //! app, finds `pasted` in it, and reports the correction once the user (or a test script) fixes a
-//! word. For test text only; it prints the corrected words.
+//! word. Prints only whether the field and paste were found and the size of the fix, never words.
 //!
 //! Run: cargo run --example watch_probe -- "<pasted text>"
 
@@ -31,7 +31,12 @@ fn main() -> anyhow::Result<()> {
         let text = field.read();
         if let Step::Done(c) = session.observe(text.as_deref(), Instant::now()) {
             match c {
-                Some(c) => println!("correction after {} ms: \"{}\" -> \"{}\"", t0.elapsed().as_millis(), c.from, c.to),
+                Some(c) => println!(
+                    "correction after {} ms: {} word(s) -> {} word(s)",
+                    t0.elapsed().as_millis(),
+                    c.from.split_whitespace().count(),
+                    c.to.split_whitespace().count()
+                ),
                 None => println!("no correction"),
             }
             return Ok(());

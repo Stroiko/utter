@@ -24,8 +24,8 @@ use audio::MicRecorder;
 use hotkey::{ChordOutput, HotkeyEvent};
 use paste::Target;
 use pipeline::{Dictation, DictationResult, MIN_PRESS};
-use corrections::{Declined, Suggestions, WatchRequest, Watcher};
-use engine::{Engine, Work, MAX_RETRY_SAMPLES};
+use corrections::{Declined, Suggestions, WatchRequest, Watcher, MAX_CHECK_SAMPLES};
+use engine::{Engine, Work};
 use errors::{AppErrors, ErrorKind};
 use store::{audio_dir, default_db_path, HistoryEntry, Store};
 
@@ -54,6 +54,12 @@ pub fn run() {
                 }
             })?;
             Ok(())
+        })
+        // The prompt window stays alive (hidden), so closing the main window must quit Utter.
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                window.app_handle().exit(0);
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::dictionary_list,
@@ -207,10 +213,10 @@ fn record_history(app: &AppHandle, store: &Store, audio_dir: &Path, r: &Dictatio
 }
 
 /// Watches the text just pasted for a word the user fixes. Only for real pastes (not text left on
-/// the clipboard) of dictations short enough to re-check.
+/// the clipboard) of dictations short enough to re-check quickly.
 fn watch_for_corrections(watcher: &Watcher, entry: Option<&HistoryEntry>, r: DictationResult) {
     let (Some(entry), Some(target_pid)) = (entry, foreground::process_id_of(r.window)) else { return };
-    if !r.pasted || r.samples.len() > MAX_RETRY_SAMPLES {
+    if !r.pasted || r.samples.len() > MAX_CHECK_SAMPLES {
         return;
     }
     watcher.watch(WatchRequest { dictation_id: entry.id, pasted: r.text, target_pid, samples: Arc::new(r.samples) });
