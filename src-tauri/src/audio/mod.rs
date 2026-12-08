@@ -9,7 +9,8 @@ pub mod wav;
 pub use resample::to_mono_16k;
 
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 use std::thread::JoinHandle;
 
 use anyhow::{anyhow, Context};
@@ -27,6 +28,9 @@ struct Session {
     stop_tx: mpsc::Sender<()>,
     thread: JoinHandle<()>,
     buffer: Arc<Mutex<Vec<f32>>>,
+    /// When `start` was called, and when the first audio arrived (timing log only).
+    started: Instant,
+    first_audio: Arc<OnceLock<Instant>>,
     channels: u16,
     sample_rate: u32,
 }
@@ -44,6 +48,10 @@ impl MicRecorder {
 
     fn end_session(&mut self) -> Option<(Vec<f32>, u16, u32)> {
         let s = self.session.take()?;
+        match s.first_audio.get() {
+            Some(t) => log::info!("mic: first audio {} ms after start", t.duration_since(s.started).as_millis()),
+            None => log::info!("mic: no audio arrived"),
+        }
         let _ = s.stop_tx.send(());
         let _ = s.thread.join();
         let samples = std::mem::take(&mut *s.buffer.lock().unwrap());
@@ -54,6 +62,9 @@ impl MicRecorder {
 impl Recorder for MicRecorder {
     fn start(&mut self) -> anyhow::Result<()> {
         self.cancel();
+        let started = Instant::now();
+        let first_audio = Arc::new(OnceLock::new());
+        let first = first_audio.clone();
         let buffer = Arc::new(Mutex::new(Vec::<f32>::with_capacity(48_000 * 30)));
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let (ready_tx, ready_rx) = mpsc::channel::<anyhow::Result<(u16, u32)>>();
@@ -63,7 +74,7 @@ impl Recorder for MicRecorder {
         let thread = std::thread::Builder::new()
             .name("utter-mic".into())
             .spawn(move || {
-                let stream = match open_stream(buf) {
+                let stream = match open_stream(buf, first) {
                     Ok((stream, channels, rate)) => {
                         let _ = ready_tx.send(Ok((channels, rate)));
                         stream
@@ -78,7 +89,8 @@ impl Recorder for MicRecorder {
             })?;
 
         let (channels, sample_rate) = ready_rx.recv().context("mic thread died")??;
-        self.session = Some(Session { stop_tx, thread, buffer, channels, sample_rate });
+        log::info!("mic: opened in {} ms", started.elapsed().as_millis());
+        self.session = Some(Session { stop_tx, thread, buffer, started, first_audio, channels, sample_rate });
         Ok(())
     }
 
@@ -92,7 +104,7 @@ impl Recorder for MicRecorder {
     }
 }
 
-fn open_stream(buffer: Arc<Mutex<Vec<f32>>>) -> anyhow::Result<(cpal::Stream, u16, u32)> {
+fn open_stream(buffer: Arc<Mutex<Vec<f32>>>, first: Arc<OnceLock<Instant>>) -> anyhow::Result<(cpal::Stream, u16, u32)> {
     let device = cpal::default_host()
         .default_input_device()
         .ok_or_else(|| anyhow!("no microphone found"))?;
@@ -100,17 +112,17 @@ fn open_stream(buffer: Arc<Mutex<Vec<f32>>>) -> anyhow::Result<(cpal::Stream, u1
     let channels = config.channels();
     let rate = config.sample_rate() as u32;
     let stream = match config.sample_format() {
-        SampleFormat::F32 => build::<f32>(&device, config.into(), buffer)?,
-        SampleFormat::I16 => build::<i16>(&device, config.into(), buffer)?,
-        SampleFormat::I32 => build::<i32>(&device, config.into(), buffer)?,
-        SampleFormat::U16 => build::<u16>(&device, config.into(), buffer)?,
+        SampleFormat::F32 => build::<f32>(&device, config.into(), buffer, first)?,
+        SampleFormat::I16 => build::<i16>(&device, config.into(), buffer, first)?,
+        SampleFormat::I32 => build::<i32>(&device, config.into(), buffer, first)?,
+        SampleFormat::U16 => build::<u16>(&device, config.into(), buffer, first)?,
         other => return Err(anyhow!("unsupported mic sample format {other}")),
     };
     stream.play().context("starting mic stream")?;
     Ok((stream, channels, rate))
 }
 
-fn build<T>(device: &cpal::Device, config: cpal::StreamConfig, buffer: Arc<Mutex<Vec<f32>>>) -> anyhow::Result<cpal::Stream>
+fn build<T>(device: &cpal::Device, config: cpal::StreamConfig, buffer: Arc<Mutex<Vec<f32>>>, first: Arc<OnceLock<Instant>>) -> anyhow::Result<cpal::Stream>
 where
     T: SizedSample,
     f32: FromSample<T>,
@@ -118,6 +130,7 @@ where
     Ok(device.build_input_stream(
         config,
         move |data: &[T], _: &_| {
+            first.get_or_init(Instant::now);
             if let Ok(mut b) = buffer.lock() {
                 b.extend(data.iter().map(|s| s.to_sample::<f32>()));
             }

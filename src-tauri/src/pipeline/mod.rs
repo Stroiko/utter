@@ -115,6 +115,7 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
         if !matches!(self.state, State::Idle) {
             return;
         }
+        log::info!("mic: starting {} ms after key-down", at.elapsed().as_millis());
         if let Err(e) = self.recorder.start() {
             log::error!("could not start recording: {e:#}");
             return;

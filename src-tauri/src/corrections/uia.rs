@@ -68,25 +68,42 @@ impl Field for UiaField {
     }
 }
 
+/// Why no field was captured (logged as a status; never any text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Miss {
+    /// UI Automation itself couldn't start.
+    NoAutomation,
+    /// No element had focus.
+    NoFocus,
+    /// Focus is in a different process than the one Utter pasted into (pid of the focused one).
+    OtherProcess(u32),
+    /// The focused element doesn't expose its text.
+    NotText,
+}
+
 /// The focused element, if it belongs to `target_pid` (the app Utter pasted into) and exposes its
 /// text. Password fields are returned flagged so the session refuses them without reading.
-pub fn capture_focused(target_pid: u32) -> Option<UiaField> {
-    let uia: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()? };
+pub fn capture_focused(target_pid: u32) -> Result<UiaField, Miss> {
+    let uia: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.map_err(|_| Miss::NoAutomation)?;
+    let mut miss = Miss::NoFocus;
     for attempt in 0..CAPTURE_ATTEMPTS {
         if attempt > 0 {
             std::thread::sleep(CAPTURE_RETRY);
         }
         let Ok(element) = (unsafe { uia.GetFocusedElement() }) else { continue };
-        let pid = unsafe { element.CurrentProcessId() }.ok()? as u32;
+        let Ok(pid) = (unsafe { element.CurrentProcessId() }) else { continue };
+        let pid = pid as u32;
         if pid != target_pid {
-            return None;
+            miss = Miss::OtherProcess(pid);
+            continue;
         }
         let field = UiaField::new(element);
         if field.password || field.readable() {
-            return Some(field);
+            return Ok(field);
         }
+        miss = Miss::NotText;
     }
-    None
+    Err(miss)
 }
 
 #[cfg(test)]

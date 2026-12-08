@@ -15,9 +15,12 @@ fn main() -> anyhow::Result<()> {
     anyhow::ensure!(init_thread(), "COM init failed");
     let pid = utter_lib::foreground::process_id_of(unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize)
         .ok_or_else(|| anyhow::anyhow!("no foreground window"))?;
-    let Some(mut field) = capture_focused(pid) else {
-        println!("field: none");
-        return Ok(());
+    let mut field = match capture_focused(pid) {
+        Ok(field) => field,
+        Err(miss) => {
+            println!("field: none ({miss:?})");
+            return Ok(());
+        }
     };
     let field: &mut dyn Field = &mut field;
     let Some(mut session) = Session::start(field, &pasted, Instant::now(), &mut |d| std::thread::sleep(d)) else {

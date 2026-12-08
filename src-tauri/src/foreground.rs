@@ -25,16 +25,12 @@ pub fn process_id_of(hwnd: isize) -> Option<u32> {
 
 /// File name of the process that owns window `hwnd` (an HWND as an integer).
 pub fn process_name_of(hwnd: isize) -> Option<String> {
+    process_name_of_pid(process_id_of(hwnd)?)
+}
+
+/// File name of process `pid`, e.g. `"Notepad.exe"`.
+pub fn process_name_of_pid(pid: u32) -> Option<String> {
     unsafe {
-        let hwnd = HWND(hwnd as *mut core::ffi::c_void);
-        if hwnd.is_invalid() {
-            return None;
-        }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == 0 {
-            return None;
-        }
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;

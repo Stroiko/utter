@@ -105,6 +105,7 @@ length plus whether a typed test phrase is present (never the text itself).
 | Windows Terminal | Text (whole buffer, ~490 chars) | TextPattern | yes |
 | Slack | not tested (typing into a real workspace risks sending a message) | | |
 | VS Code, Chrome | not installed | | |
+| Notepad++ (Scintilla editor) | not watched: the editor doesn't expose its text to UI Automation (safe; seen 2026-12-08) | | |
 | Store (UWP) apps, e.g. Calculator, Settings | not watched: the window belongs to ApplicationFrameHost, the field to the app's own process, so the process check fails (safe) | | |
 
 Prompt window: a Tauri window built with `focusable(false)`, `focused(false)`, always on top and no

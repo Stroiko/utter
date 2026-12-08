@@ -50,13 +50,16 @@ pub fn should_verify(c: &Correction, dictionary: &[String], declined: &HashSet<S
     !declined.contains(&to) && !dictionary.iter().any(|w| w.to_lowercase() == to)
 }
 
-/// Whole-word, case-sensitive occurrences of `word` in `text`.
+/// Whole-word, case-sensitive occurrences of `word` in `text`. A possessive counts ("Logiwa's"
+/// is an occurrence of "Logiwa").
 fn count_word(text: &str, word: &str) -> usize {
     let is_word_char = |ch: char| ch.is_alphanumeric() || ch == '\'' || ch == '-';
     text.match_indices(word)
         .filter(|(i, m)| {
             let before = text[..*i].chars().next_back();
-            let after = text[i + m.len()..].chars().next();
+            let rest = &text[i + m.len()..];
+            let rest = rest.strip_prefix("'s").or_else(|| rest.strip_prefix("’s")).unwrap_or(rest);
+            let after = rest.chars().next();
             !before.is_some_and(is_word_char) && !after.is_some_and(is_word_char)
         })
         .count()
@@ -135,9 +138,17 @@ fn watch(store: &Store, req: &WatchRequest, superseded: &dyn Fn() -> bool) -> Op
     if !pause(SETTLE, superseded) {
         return None;
     }
-    let Some(mut field) = uia::capture_focused(req.target_pid) else {
-        log::info!("corrections: watching (field found: no)");
-        return None;
+    let mut field = match uia::capture_focused(req.target_pid) {
+        Ok(field) => field,
+        Err(uia::Miss::OtherProcess(pid)) => {
+            let name = |pid| crate::foreground::process_name_of_pid(pid).unwrap_or_else(|| "?".into());
+            log::info!("corrections: watching (field found: no; focus is in {} but Utter pasted into {})", name(pid), name(req.target_pid));
+            return None;
+        }
+        Err(miss) => {
+            log::info!("corrections: watching (field found: no; {miss:?})");
+            return None;
+        }
     };
     let field: &mut dyn Field = &mut field;
     let Some(mut session) = Session::start(field, &req.pasted, Instant::now(), &mut |d| std::thread::sleep(d)) else {
@@ -218,6 +229,14 @@ mod tests {
         assert!(!verified(&c("Medusa"), PASTED, "Review the reducibility build."));
         let cc = Correction { from: "cloud code".into(), to: "Claude Code".into() };
         assert!(verified(&cc, "Open cloud code now.", "Open Claude Code now."));
+    }
+
+    #[test]
+    fn verified_accepts_a_possessive_of_the_new_word() {
+        let c = Correction { from: "Lodule's".into(), to: "Logiwa".into() };
+        assert!(verified(&c, "Lodule's API layer, correct?", "It was Logiwa's API layer, correct?"));
+        assert!(verified(&c, "Lodule's API layer.", "It was Logiwa’s API layer."));
+        assert!(!verified(&c, "Lodule's API layer.", "It was Logiwasa API layer."));
     }
 
     #[test]
