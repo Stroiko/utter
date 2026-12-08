@@ -18,6 +18,10 @@ pnpm install
 pnpm tauri dev
 ```
 
+Set `UTTER_DATA_DIR` to a folder to run with a separate history and dictionary (handy for demos).
+To check accuracy on your own voice, turn on audio saving in Settings, mark a few dictations
+"Use for testing" on Home, then run `cargo run --release --example bench_real` in `src-tauri`.
+
 ## Credits
 
 - Speech recognition: [NVIDIA Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2),

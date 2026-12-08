@@ -3,6 +3,7 @@ pub mod audio;
 pub mod commands;
 pub mod engine;
 pub mod errors;
+pub mod eval;
 pub mod foreground;
 pub mod history;
 pub mod hotkey;
