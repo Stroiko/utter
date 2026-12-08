@@ -1,5 +1,6 @@
 pub mod asr;
 pub mod audio;
+pub mod commands;
 pub mod foreground;
 pub mod hotkey;
 pub mod paste;
@@ -36,6 +37,11 @@ pub fn run() {
             })?;
             Ok(())
         })
+        .invoke_handler(tauri::generate_handler![
+            commands::dictionary_list,
+            commands::dictionary_add,
+            commands::dictionary_remove
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
