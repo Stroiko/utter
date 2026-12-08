@@ -4,6 +4,7 @@ pub mod foreground;
 pub mod hotkey;
 pub mod paste;
 pub mod pipeline;
+pub mod store;
 
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
