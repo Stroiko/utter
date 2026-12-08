@@ -56,17 +56,33 @@ pub fn meter_level(samples: &[f32]) -> f32 {
     ((20.0 * rms.log10() + 60.0) / 60.0).clamp(0.0, 1.0)
 }
 
-/// Names of the microphones Windows knows about, and the default one's name.
-pub fn input_device_names() -> (Vec<String>, Option<String>) {
-    let host = cpal::default_host();
-    let names = host.input_devices().map(|ds| ds.map(|d| d.to_string()).collect()).unwrap_or_default();
-    (names, host.default_input_device().map(|d| d.to_string()))
+/// A microphone as Settings shows it. `id` is Windows' endpoint ID (stable across USB ports and
+/// renames); `name` is only for display.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MicInfo {
+    pub id: String,
+    pub name: String,
 }
 
-/// Index of the device to open: the one named `wanted` if present, else `None` (use the default).
-pub fn choose_device(names: &[String], wanted: Option<&str>) -> Option<usize> {
+/// Reads a device's ID and name without panicking (cpal's `Display` panics if the device vanishes
+/// mid-read).
+fn mic_info(d: &cpal::Device) -> Option<MicInfo> {
+    let id = d.id().ok()?.to_string();
+    let name = d.description().ok().map(|x| x.name().to_owned()).unwrap_or_else(|| "Unnamed microphone".into());
+    Some(MicInfo { id, name })
+}
+
+/// The microphones Windows knows about, and the default one.
+pub fn input_devices() -> (Vec<MicInfo>, Option<MicInfo>) {
+    let host = cpal::default_host();
+    let mics = host.input_devices().map(|ds| ds.filter_map(|d| mic_info(&d)).collect()).unwrap_or_default();
+    (mics, host.default_input_device().and_then(|d| mic_info(&d)))
+}
+
+/// Index of the device to open: the one with ID `wanted` if present, else `None` (use the default).
+pub fn choose_device(ids: &[String], wanted: Option<&str>) -> Option<usize> {
     let wanted = wanted?;
-    names.iter().position(|n| n == wanted)
+    ids.iter().position(|n| n == wanted)
 }
 
 struct Session {
@@ -172,13 +188,13 @@ struct Sink {
     level: LevelMeter,
 }
 
+/// The chosen device by ID (IDs are cheap to read, so this doesn't slow the mic start), else the
+/// Windows default.
 fn open_device(wanted: Option<&str>) -> anyhow::Result<cpal::Device> {
     let host = cpal::default_host();
     if let Some(wanted) = wanted {
-        let devices: Vec<cpal::Device> = host.input_devices().map(|d| d.collect()).unwrap_or_default();
-        let names: Vec<String> = devices.iter().map(|d| d.to_string()).collect();
-        match choose_device(&names, Some(wanted)) {
-            Some(i) => return Ok(devices.into_iter().nth(i).expect("index from the same list")),
+        match wanted.parse::<cpal::DeviceId>().ok().and_then(|id| host.device_by_id(&id)) {
+            Some(device) => return Ok(device),
             None => log::warn!("mic: the chosen microphone isn't connected; using the Windows default"),
         }
     }
@@ -210,10 +226,10 @@ where
         config,
         move |data: &[T], _: &_| {
             sink.first.get_or_init(Instant::now);
+            let chunk: Vec<f32> = data.iter().map(|s| s.to_sample::<f32>()).collect();
+            sink.level.set(meter_level(&chunk));
             if let Ok(mut b) = sink.buffer.lock() {
-                let from = b.len();
-                b.extend(data.iter().map(|s| s.to_sample::<f32>()));
-                sink.level.set(meter_level(&b[from..]));
+                b.extend_from_slice(&chunk);
             }
         },
         |err| log::warn!("mic stream error: {err}"),
@@ -226,11 +242,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn choose_device_finds_the_named_mic_or_falls_back() {
-        let names = vec!["Microphone (Razer Kiyo Pro Ultra)".to_string(), "Microphone (Shure MV7+)".to_string()];
-        assert_eq!(choose_device(&names, Some("Microphone (Shure MV7+)")), Some(1));
-        assert_eq!(choose_device(&names, Some("Microphone (unplugged)")), None, "missing: Windows default");
-        assert_eq!(choose_device(&names, None), None);
+    fn choose_device_finds_the_chosen_mic_or_falls_back() {
+        let ids = vec!["wasapi:{0.0.1.00000000}.{razer}".to_string(), "wasapi:{0.0.1.00000000}.{shure}".to_string()];
+        assert_eq!(choose_device(&ids, Some("wasapi:{0.0.1.00000000}.{shure}")), Some(1));
+        assert_eq!(choose_device(&ids, Some("wasapi:{0.0.1.00000000}.{unplugged}")), None, "missing: Windows default");
+        assert_eq!(choose_device(&ids, None), None);
     }
 
     #[test]

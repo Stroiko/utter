@@ -62,6 +62,7 @@ impl Indicator {
         let ticker = indicator.clone();
         std::thread::Builder::new().name("utter-indicator".into()).spawn(move || loop {
             std::thread::sleep(TICK);
+            // `recording` is only set while the pill is on and showing.
             if ticker.recording.load(Ordering::Relaxed) {
                 let _ = ticker.app.emit_to(WINDOW, "utter://level", meter.get());
             }
@@ -72,9 +73,9 @@ impl Indicator {
     /// Follows the dictation state: shown while recording and transcribing, hidden otherwise.
     pub fn on_state(&self, state: &str) {
         let mode = mode_for(state);
-        self.recording.store(mode == Some("listening"), Ordering::Relaxed);
-        let Some(window) = self.app.get_webview_window(WINDOW) else { return };
         let enabled = self.store.show_indicator().unwrap_or(true);
+        self.recording.store(enabled && mode == Some("listening"), Ordering::Relaxed);
+        let Some(window) = self.app.get_webview_window(WINDOW) else { return };
         match mode {
             Some(mode) if enabled => {
                 let _ = self.app.emit_to(WINDOW, "utter://indicator", mode);
@@ -91,10 +92,15 @@ impl Indicator {
         }
     }
 
-    /// Bottom-centre of the primary monitor's work area (above the taskbar).
+    /// Bottom-centre (above the taskbar) of the screen the mouse is on, so it shows where the user
+    /// is working; the primary screen if that can't be found.
     fn place(&self) -> anyhow::Result<()> {
         let window = self.app.get_webview_window(WINDOW).ok_or_else(|| anyhow!("indicator window missing"))?;
-        let monitor = self.app.primary_monitor()?.ok_or_else(|| anyhow!("no monitor"))?;
+        let under_cursor = self.app.cursor_position().ok().and_then(|p| self.app.monitor_from_point(p.x, p.y).ok().flatten());
+        let monitor = match under_cursor {
+            Some(m) => m,
+            None => self.app.primary_monitor()?.ok_or_else(|| anyhow!("no monitor"))?,
+        };
         let area = monitor.work_area();
         let scale = monitor.scale_factor();
         let (w, h, m) = ((WIDTH * scale) as i32, (HEIGHT * scale) as i32, (MARGIN * scale) as i32);

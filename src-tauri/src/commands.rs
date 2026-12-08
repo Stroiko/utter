@@ -103,8 +103,10 @@ pub fn history_retry(db: Db, engine: State<Engine>, id: i64) -> Result<String, S
 pub struct Settings {
     pub save_audio: bool,
     pub learn_corrections: bool,
-    /// `None`: the Windows default microphone.
+    /// `None`: the Windows default microphone. An endpoint ID.
     pub mic_device: Option<String>,
+    /// The picked mic's name, shown while it's unplugged.
+    pub mic_device_name: Option<String>,
     pub show_indicator: bool,
 }
 
@@ -114,15 +116,18 @@ pub fn settings_get(db: Db) -> Result<Settings, String> {
         save_audio: db.save_audio().map_err(err)?,
         learn_corrections: db.learn_corrections().map_err(err)?,
         mic_device: db.mic_device().map_err(err)?,
+        mic_device_name: db.mic_device_name().map_err(err)?,
         show_indicator: db.show_indicator().map_err(err)?,
     })
 }
 
-/// Picks the microphone (`None` = the Windows default). Applies from the next dictation.
+/// Picks the microphone by endpoint ID (`None` = the Windows default). Applies from the next
+/// dictation.
 #[tauri::command]
-pub fn settings_set_mic(db: Db, name: Option<String>) -> Result<Settings, String> {
-    db.set_mic_device(name.as_deref()).map_err(err)?;
-    log::info!("settings: microphone {}", if name.is_some() { "chosen" } else { "set to the Windows default" });
+pub fn settings_set_mic(db: Db, id: Option<String>, name: Option<String>) -> Result<Settings, String> {
+    let mic = id.as_deref().map(|id| (id, name.as_deref().unwrap_or("")));
+    db.set_mic_device(mic).map_err(err)?;
+    log::info!("settings: microphone {}", if mic.is_some() { "chosen" } else { "set to the Windows default" });
     settings_get(db)
 }
 
@@ -134,16 +139,21 @@ pub fn settings_set_show_indicator(db: Db, on: bool) -> Result<Settings, String>
 
 #[derive(Serialize)]
 pub struct Mics {
-    pub devices: Vec<String>,
-    /// The Windows default's name.
-    pub default: Option<String>,
+    pub devices: Vec<crate::audio::MicInfo>,
+    /// The Windows default.
+    pub default: Option<crate::audio::MicInfo>,
 }
 
-/// The microphones Windows knows about.
+/// The microphones Windows knows about. Enumerating can be slow (Bluetooth), so it runs off the
+/// async runtime's threads.
 #[tauri::command]
-pub async fn mic_list() -> Mics {
-    let (devices, default) = crate::audio::input_device_names();
-    Mics { devices, default }
+pub async fn mic_list() -> Result<Mics, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let (devices, default) = crate::audio::input_devices();
+        Mics { devices, default }
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Off stops watching pasted text, including a watch already running.

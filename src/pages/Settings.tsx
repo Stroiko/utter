@@ -9,7 +9,14 @@ export function Settings() {
 
   useEffect(() => {
     api.get().then(setSettings).catch((e) => setError(String(e)));
-    micApi.list().then(setMics).catch((e) => setError(String(e)));
+    // If listing fails, still offer "Windows default" so the user can always go back to it.
+    micApi
+      .list()
+      .then(setMics)
+      .catch((e) => {
+        setMics({ devices: [], default: null });
+        setError(String(e));
+      });
   }, []);
 
   async function save(change: Promise<SettingsData>) {
@@ -23,7 +30,12 @@ export function Settings() {
 
   // A saved choice that's unplugged still shows, so the user sees why the default is in use.
   const chosen = settings?.mic_device ?? "";
-  const missing = chosen !== "" && mics !== null && !mics.devices.includes(chosen);
+  const missing = chosen !== "" && mics !== null && !mics.devices.some((d) => d.id === chosen);
+
+  function pickMic(id: string) {
+    const mic = mics?.devices.find((d) => d.id === id) ?? null;
+    save(api.setMic(mic));
+  }
 
   async function setSaveAudio(on: boolean) {
     try {
@@ -67,15 +79,15 @@ export function Settings() {
           className="setting-select"
           disabled={!settings || !mics}
           value={chosen}
-          onChange={(e) => save(api.setMic(e.target.value || null))}
+          onChange={(e) => pickMic(e.target.value)}
         >
-          <option value="">Windows default{mics?.default ? ` (${mics.default})` : ""}</option>
+          <option value="">Windows default{mics?.default ? ` (${mics.default.name})` : ""}</option>
           {mics?.devices.map((d) => (
-            <option key={d} value={d}>
-              {d}
+            <option key={d.id} value={d.id}>
+              {d.name}
             </option>
           ))}
-          {missing && <option value={chosen}>{chosen} (not connected)</option>}
+          {missing && <option value={chosen}>{settings?.mic_device_name ?? "Your microphone"} (not connected)</option>}
         </select>
       </div>
       <div className="setting">

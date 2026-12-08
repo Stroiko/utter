@@ -78,8 +78,10 @@ export interface Settings {
   save_audio: boolean;
   /** Watch pasted text for a retyped word and offer to add it. On by default. */
   learn_corrections: boolean;
-  /** null: the Windows default microphone */
+  /** null: the Windows default microphone. An endpoint ID. */
   mic_device: string | null;
+  /** The picked mic's name, shown while it's unplugged */
+  mic_device_name: string | null;
   /** Show the small "listening" pill while dictating. On by default. */
   show_indicator: boolean;
 }
@@ -89,7 +91,7 @@ export const settings = {
   /** Turning it off deletes saved clips that aren't marked for testing. */
   setSaveAudio: (on: boolean) => invoke<Settings>("settings_set_save_audio", { on }),
   setLearnCorrections: (on: boolean) => invoke<Settings>("settings_set_learn_corrections", { on }),
-  setMic: (name: string | null) => invoke<Settings>("settings_set_mic", { name }),
+  setMic: (mic: MicInfo | null) => invoke<Settings>("settings_set_mic", { id: mic?.id ?? null, name: mic?.name ?? null }),
   setShowIndicator: (on: boolean) => invoke<Settings>("settings_set_show_indicator", { on }),
 };
 
@@ -128,10 +130,15 @@ export function onMicLevel(handler: (level: number) => void): Promise<UnlistenFn
   return listen<number>("utter://level", (e) => handler(e.payload));
 }
 
+export interface MicInfo {
+  /** Windows endpoint ID: stable when the mic moves to another USB port */
+  id: string;
+  name: string;
+}
+
 export interface Mics {
-  devices: string[];
-  /** The Windows default's name */
-  default: string | null;
+  devices: MicInfo[];
+  default: MicInfo | null;
 }
 
 export const mics = {

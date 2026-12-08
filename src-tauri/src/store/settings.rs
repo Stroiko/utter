@@ -7,6 +7,7 @@ use super::Store;
 const SAVE_AUDIO: &str = "save_audio";
 const LEARN_CORRECTIONS: &str = "learn_corrections";
 const MIC_DEVICE: &str = "mic_device";
+const MIC_DEVICE_NAME: &str = "mic_device_name";
 const SHOW_INDICATOR: &str = "show_indicator";
 
 impl Store {
@@ -40,16 +41,25 @@ impl Store {
         self.set_setting(LEARN_CORRECTIONS, if on { "1" } else { "0" })
     }
 
-    /// The microphone the user picked (its Windows name), or `None` for the Windows default.
+    /// The microphone the user picked (its Windows endpoint ID), or `None` for the Windows default.
     pub fn mic_device(&self) -> anyhow::Result<Option<String>> {
         Ok(self.setting(MIC_DEVICE)?.filter(|s| !s.is_empty()))
     }
 
-    pub fn set_mic_device(&self, name: Option<&str>) -> anyhow::Result<()> {
-        match name.map(str::trim).filter(|n| !n.is_empty()) {
-            Some(n) => self.set_setting(MIC_DEVICE, n),
+    /// The picked microphone's name when it was chosen, to show while it's unplugged.
+    pub fn mic_device_name(&self) -> anyhow::Result<Option<String>> {
+        Ok(self.setting(MIC_DEVICE_NAME)?.filter(|s| !s.is_empty()))
+    }
+
+    /// `Some((id, name))` picks a mic; `None` goes back to the Windows default.
+    pub fn set_mic_device(&self, mic: Option<(&str, &str)>) -> anyhow::Result<()> {
+        match mic.filter(|(id, _)| !id.is_empty()) {
+            Some((id, name)) => {
+                self.set_setting(MIC_DEVICE, id)?;
+                self.set_setting(MIC_DEVICE_NAME, name)
+            }
             None => {
-                self.conn().execute("DELETE FROM settings WHERE key = ?1", params![MIC_DEVICE])?;
+                self.conn().execute("DELETE FROM settings WHERE key IN (?1, ?2)", params![MIC_DEVICE, MIC_DEVICE_NAME])?;
                 Ok(())
             }
         }
@@ -83,13 +93,15 @@ mod tests {
     fn mic_device_defaults_to_windows_default_and_roundtrips() {
         let s = Store::open_in_memory().unwrap();
         assert_eq!(s.mic_device().unwrap(), None);
-        s.set_mic_device(Some("Microphone (Shure MV7+)")).unwrap();
-        assert_eq!(s.mic_device().unwrap().as_deref(), Some("Microphone (Shure MV7+)"));
-        s.set_mic_device(Some("  ")).unwrap();
+        s.set_mic_device(Some(("wasapi:{shure}", "Microphone (Shure MV7+)"))).unwrap();
+        assert_eq!(s.mic_device().unwrap().as_deref(), Some("wasapi:{shure}"));
+        assert_eq!(s.mic_device_name().unwrap().as_deref(), Some("Microphone (Shure MV7+)"));
+        s.set_mic_device(Some(("", "x"))).unwrap();
         assert_eq!(s.mic_device().unwrap(), None, "blank means the Windows default");
-        s.set_mic_device(Some("X")).unwrap();
+        s.set_mic_device(Some(("wasapi:{x}", "X"))).unwrap();
         s.set_mic_device(None).unwrap();
         assert_eq!(s.mic_device().unwrap(), None);
+        assert_eq!(s.mic_device_name().unwrap(), None);
     }
 
     #[test]
