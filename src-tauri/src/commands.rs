@@ -4,8 +4,13 @@ use std::sync::Arc;
 
 use tauri::State;
 
+use serde::Serialize;
+
+use crate::audio::wav;
+use crate::engine::Engine;
 use crate::errors::{AppError, AppErrors};
-use crate::store::{DictionaryWord, Store, WordSource};
+use crate::history::{self, Stats};
+use crate::store::{audio_dir, DictionaryWord, HistoryEntry, Store, WordSource};
 
 type Db<'a> = State<'a, Arc<Store>>;
 
@@ -32,4 +37,85 @@ pub fn dictionary_remove(db: Db, word: String) -> Result<Vec<DictionaryWord>, St
 #[tauri::command]
 pub fn app_errors(errors: State<AppErrors>) -> Vec<AppError> {
     errors.list()
+}
+
+// ---- History (Home page) ----
+
+const HISTORY_LIMIT: u32 = 200;
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn err(e: anyhow::Error) -> String {
+    format!("{e:#}")
+}
+
+#[tauri::command]
+pub fn history_list(db: Db, search: Option<String>) -> Result<Vec<HistoryEntry>, String> {
+    db.history(search.as_deref(), HISTORY_LIMIT).map_err(err)
+}
+
+/// `tz_offset_min`: minutes east of UTC (the UI sends `-new Date().getTimezoneOffset()`).
+#[tauri::command]
+pub fn history_stats(db: Db, tz_offset_min: i32) -> Result<Stats, String> {
+    db.stats(unix_now(), tz_offset_min).map_err(err)
+}
+
+#[tauri::command]
+pub fn history_delete(db: Db, id: i64) -> Result<(), String> {
+    history::delete(&db, &audio_dir(), id).map_err(err)?;
+    log::info!("history: deleted #{id}");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn history_fix_word(db: Db, id: i64, index: usize, replacement: String) -> Result<HistoryEntry, String> {
+    let e = history::fix_word(&db, id, index, &replacement).map_err(err)?;
+    log::info!("history: fixed a word in #{id}; added to dictionary");
+    Ok(e)
+}
+
+#[tauri::command]
+pub fn history_set_corrected(db: Db, id: i64, text: String) -> Result<HistoryEntry, String> {
+    history::set_corrected_text(&db, id, &text).map_err(err)
+}
+
+#[tauri::command]
+pub fn history_set_testing(db: Db, id: i64, on: bool, reference: Option<String>) -> Result<HistoryEntry, String> {
+    let e = history::mark_for_testing(&db, id, on, reference.as_deref()).map_err(err)?;
+    log::info!("history: #{id} {} for testing", if on { "marked" } else { "unmarked" });
+    Ok(e)
+}
+
+/// Re-transcribes a dictation's saved audio with the current dictionary. Runs off the UI thread.
+#[tauri::command(async)]
+pub fn history_retry(db: Db, engine: State<Engine>, id: i64) -> Result<String, String> {
+    let file = db.audio_file(id).map_err(err)?.ok_or("No saved audio for this dictation")?;
+    let samples = wav::read_16k_mono(&audio_dir().join(file)).map_err(err)?;
+    engine.retranscribe(samples).map_err(err)
+}
+
+// ---- Settings ----
+
+#[derive(Serialize)]
+pub struct Settings {
+    pub save_audio: bool,
+}
+
+#[tauri::command]
+pub fn settings_get(db: Db) -> Result<Settings, String> {
+    Ok(Settings { save_audio: db.save_audio().map_err(err)? })
+}
+
+/// Turning audio saving off deletes every saved clip not marked for testing.
+#[tauri::command]
+pub fn settings_set_save_audio(db: Db, on: bool) -> Result<Settings, String> {
+    if on {
+        db.set_save_audio(true).map_err(err)?;
+    } else {
+        let n = history::turn_off_audio(&db, &audio_dir()).map_err(err)?;
+        log::info!("settings: audio saving off; deleted {n} clip(s)");
+    }
+    settings_get(db)
 }

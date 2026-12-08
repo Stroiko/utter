@@ -4,6 +4,7 @@
 //! its "microphone in use" indicator while the user is actually dictating.
 
 mod resample;
+pub mod wav;
 
 pub use resample::to_mono_16k;
 

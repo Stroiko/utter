@@ -1,14 +1,18 @@
 pub mod asr;
 pub mod audio;
 pub mod commands;
+pub mod engine;
 pub mod errors;
+pub mod eval;
 pub mod foreground;
+pub mod history;
 pub mod hotkey;
 pub mod paste;
 pub mod pipeline;
 pub mod store;
 
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,9 +22,10 @@ use asr::{default_model_dir, Device, ParakeetTranscriber};
 use audio::MicRecorder;
 use hotkey::{ChordOutput, HotkeyEvent};
 use paste::Target;
-use pipeline::{Dictation, MIN_PRESS};
+use pipeline::{Dictation, DictationResult, MIN_PRESS};
+use engine::{Engine, Work};
 use errors::{AppErrors, ErrorKind};
-use store::{default_db_path, Store};
+use store::{audio_dir, default_db_path, Store};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -32,8 +37,10 @@ pub fn run() {
             app.manage(AppErrors::default());
             let store = Arc::new(open_store(&handle));
             app.manage(store.clone());
+            let (work_tx, work_rx) = mpsc::channel::<Work>();
+            app.manage(Engine::new(work_tx.clone()));
             std::thread::Builder::new().name("utter-dictation".into()).spawn(move || {
-                if let Err(e) = dictation_loop(handle.clone(), store) {
+                if let Err(e) = dictation_loop(handle.clone(), store, work_tx, work_rx) {
                     log::error!("dictation unavailable: {e:#}");
                     handle.state::<AppErrors>().report(&handle, ErrorKind::Dictation, format!("{e:#}"));
                 }
@@ -44,7 +51,16 @@ pub fn run() {
             commands::dictionary_list,
             commands::dictionary_add,
             commands::dictionary_remove,
-            commands::app_errors
+            commands::app_errors,
+            commands::history_list,
+            commands::history_stats,
+            commands::history_delete,
+            commands::history_fix_word,
+            commands::history_set_corrected,
+            commands::history_set_testing,
+            commands::history_retry,
+            commands::settings_get,
+            commands::settings_set_save_audio
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -63,7 +79,7 @@ fn open_store(app: &AppHandle) -> Store {
 
 /// Owns the warm model and runs one dictation at a time, in the order hotkey events arrive.
 /// The keyboard hook is only installed once everything it drives is ready.
-fn dictation_loop(app: AppHandle, store: Arc<Store>) -> anyhow::Result<()> {
+fn dictation_loop(app: AppHandle, store: Arc<Store>, work_tx: Sender<Work>, work: Receiver<Work>) -> anyhow::Result<()> {
     let t0 = Instant::now();
     let transcriber = ParakeetTranscriber::load(&default_model_dir(), Device::Cpu)?;
     let mut dictation = Dictation::new(MicRecorder::new_default(), transcriber, paste::system_paster()?, MIN_PRESS);
@@ -71,33 +87,54 @@ fn dictation_loop(app: AppHandle, store: Arc<Store>) -> anyhow::Result<()> {
     dictation.set_state_listener(Box::new(move |state| {
         let _ = events.emit("utter://state", state);
     }));
-    dictation.set_vocabulary_source(Box::new(move || match store.words() {
-        Ok(words) => words.into_iter().map(|w| w.word).collect(),
-        Err(e) => {
-            log::error!("reading dictionary failed ({e:#}); dictating without it");
-            Vec::new()
-        }
-    }));
+    let vocab_store = store.clone();
+    dictation.set_vocabulary_source(Box::new(move || dictionary_words(&vocab_store)));
 
-    let (tx, rx) = mpsc::channel::<HotkeyEvent>();
-    hotkey::spawn_hook(tx)?;
+    let (hotkey_tx, hotkey_rx) = mpsc::channel::<HotkeyEvent>();
+    std::thread::Builder::new().name("utter-hotkey-forward".into()).spawn(move || {
+        for event in hotkey_rx {
+            if work_tx.send(Work::Hotkey(event)).is_err() {
+                return;
+            }
+        }
+    })?;
+    hotkey::spawn_hook(hotkey_tx)?;
     log::info!("ready in {} ms; hold Ctrl+Win to dictate", t0.elapsed().as_millis());
 
+    let audio_dir = audio_dir();
+    // Purge runs only on this thread, the only one that records (see history::purge_audio).
+    let mut last_purge = Instant::now();
+    purge(&app, &store, &audio_dir);
+
     loop {
-        let event = match rx.recv_timeout(Duration::from_secs(1)) {
-            Ok(event) => event,
+        let item = match work.recv_timeout(Duration::from_secs(1)) {
+            Ok(item) => item,
             Err(RecvTimeoutError::Timeout) => {
                 dictation.on_tick();
+                if last_purge.elapsed() >= PURGE_EVERY {
+                    last_purge = Instant::now();
+                    purge(&app, &store, &audio_dir);
+                }
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         };
+        let event = match item {
+            Work::Hotkey(event) => event,
+            Work::Retranscribe { samples, reply } => {
+                let started = Instant::now();
+                let result = dictation.retranscribe(&samples, &dictionary_words(&store));
+                log::info!("retry: {} ms of audio in {} ms ({})", samples.len() as u64 * 1000 / 16_000, started.elapsed().as_millis(), if result.is_ok() { "ok" } else { "refused or failed" });
+                let _ = reply.send(result);
+                continue;
+            }
+        };
         log::info!("hotkey: {:?}", event.output);
         match event.output {
-            ChordOutput::PttDown => dictation.on_ptt_down(Target {
-                process_name: foreground::process_name_of(event.foreground),
-                window: event.foreground,
-            }),
+            ChordOutput::PttDown => dictation.on_ptt_down_at(
+                Target { process_name: foreground::process_name_of(event.foreground), window: event.foreground },
+                event.at,
+            ),
             ChordOutput::PttAbort => dictation.on_abort(),
             ChordOutput::PttUp => {
                 if let Some(r) = dictation.on_ptt_up() {
@@ -109,9 +146,52 @@ fn dictation_loop(app: AppHandle, store: Arc<Store>) -> anyhow::Result<()> {
                         r.total_ms,
                         if r.pasted { "pasted" } else { "left on clipboard" }
                     );
+                    record_history(&app, &store, &audio_dir, &r);
                 }
             }
             ChordOutput::InjectMaskKey => {}
+        }
+    }
+}
+
+const PURGE_EVERY: Duration = Duration::from_secs(60 * 60);
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn dictionary_words(store: &Store) -> Vec<String> {
+    match store.words() {
+        Ok(words) => words.into_iter().map(|w| w.word).collect(),
+        Err(e) => {
+            log::error!("reading dictionary failed ({e:#}); dictating without it");
+            Vec::new()
+        }
+    }
+}
+
+/// Adds a finished dictation to history (after the paste, so it never delays it) and tells the UI.
+fn record_history(app: &AppHandle, store: &Store, audio_dir: &Path, r: &DictationResult) {
+    let finished = history::Finished { text: &r.text, app: r.app.as_deref(), audio_ms: r.audio_ms, asr_ms: r.asr_ms, pasted: r.pasted, samples: &r.samples };
+    match history::record(store, audio_dir, &finished, unix_now()) {
+        Ok(entry) => {
+            log::info!("history: recorded #{} ({} words, audio saved: {})", entry.id, entry.words, if entry.has_audio { "yes" } else { "no" });
+            let _ = app.emit("utter://dictation", &entry);
+        }
+        Err(e) => {
+            log::error!("history: could not record dictation: {e:#}");
+            app.state::<AppErrors>().report(app, ErrorKind::Storage, format!("{e:#}"));
+        }
+    }
+}
+
+fn purge(app: &AppHandle, store: &Store, audio_dir: &Path) {
+    match history::purge_audio(store, audio_dir, unix_now()) {
+        Ok(0) => {}
+        Ok(n) => log::info!("history: deleted {n} expired audio clip(s)"),
+        Err(e) => {
+            log::error!("history: audio cleanup failed: {e:#}");
+            app.state::<AppErrors>().report(app, ErrorKind::Storage, format!("{e:#}"));
         }
     }
 }

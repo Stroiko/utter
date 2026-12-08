@@ -31,6 +31,7 @@ arboard = "3.7.0"
 env_logger = "0.11.12"
 transcribe-cpp = { version = "0.6.0", default-features = false }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+hound = "3.5.1"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -42,9 +43,7 @@ panic = "abort"
 strip = true
 
 
-[dev-dependencies]
-hound = "3.5.1"
 
-# Optimize dependencies (ONNX decode, resampler) even in `tauri dev`, so dev latency matches release.
+# Optimize dependencies (speech model, resampler) even in `tauri dev`, so dev latency matches release.
 [profile.dev.package."*"]
 opt-level = 3

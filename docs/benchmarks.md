@@ -51,6 +51,18 @@ word can bend it: with only "Udemy" in the dictionary, the fixture's "Utter" com
 ("Udon" does the same). Pinned by the `known_over_boost_similar_word_prefix_bends_a_spoken_word`
 test. Not yet seen with real voice; watch for it in M2a demos.
 
+## Real-voice test set (`bench_real`)
+
+`cargo run --release --example bench_real` re-transcribes the clips marked "Use for testing" on Home
+(saved audio must be on), once with an empty dictionary and once with the current one, and scores
+each against the text typed when marking. Word accuracy = 1 − (word edits ÷ reference words). Only
+clip counts and accuracy go in this file; never transcripts.
+
+| Date | Profile | Clips | Dictionary | No dictionary | With dictionary |
+|---|---|---|---|---|---|
+| 2026-12-08 | Demo (the two TTS fixtures, to check the tool) | 2 | 4 words | 92.6% | 100.0% |
+| — | Kevin's voice | not yet marked | | | |
+
 ## Idle RAM in the app (`pnpm tauri dev`, 20 s after "ready", no dictation yet)
 
 | Date | Engine | Startup to ready | Working set | Private |
