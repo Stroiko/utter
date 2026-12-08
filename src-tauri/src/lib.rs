@@ -1,6 +1,7 @@
 pub mod asr;
 pub mod audio;
 pub mod commands;
+pub mod corrections;
 pub mod engine;
 pub mod errors;
 pub mod eval;

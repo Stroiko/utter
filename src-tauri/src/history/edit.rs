@@ -56,7 +56,7 @@ fn is_trailing_punct(c: char) -> bool {
     matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | ')' | ']' | '}' | '”' | '’')
 }
 
-fn strip_edges(s: &str) -> &str {
+pub(crate) fn strip_edges(s: &str) -> &str {
     s.trim_start_matches(is_leading_punct).trim_end_matches(is_trailing_punct)
 }
 

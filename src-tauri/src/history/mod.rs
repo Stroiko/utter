@@ -5,6 +5,7 @@ pub(crate) mod record;
 mod retention;
 mod stats;
 
+pub(crate) use edit::strip_edges;
 pub use edit::{fix_word, mark_for_testing, replace_word, set_corrected_text};
 pub use record::{record, Finished};
 pub use retention::{delete, purge_audio, turn_off_audio, AUDIO_RETENTION_SECS};
