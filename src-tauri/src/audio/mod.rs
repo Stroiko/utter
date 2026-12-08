@@ -13,7 +13,7 @@ use std::thread::JoinHandle;
 
 use anyhow::{anyhow, Context};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, Sample, SampleFormat, SizedSample};
+use cpal::{FromSample, SampleFormat, SizedSample};
 
 /// Records audio between `start` and `stop`, returning 16 kHz mono f32.
 pub trait Recorder: Send {

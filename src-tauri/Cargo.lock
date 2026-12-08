@@ -4298,6 +4298,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "transcribe-rs",
+ "windows",
 ]
 
 [[package]]
