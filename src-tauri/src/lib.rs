@@ -12,6 +12,7 @@ pub mod hotkey;
 pub mod paste;
 pub mod pipeline;
 pub mod store;
+pub mod window_frame;
 
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -45,6 +46,9 @@ pub fn run() {
             app.manage(engine.clone());
             let declined = Declined::default();
             app.manage(Suggestions::new(declined.clone()));
+            if let Some(main) = app.get_webview_window("main") {
+                window_frame::hide_border(&main);
+            }
             corrections::suggest::create_window(&handle)?;
             indicator::create_window(&handle)?;
             let prompt = handle.clone();

@@ -12,8 +12,10 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "Utter",
-        "backgroundColor": "#0F1115",
+        "backgroundColor": "#191723",
+        "decorations": false,
         "width": 1100,
         "height": 720
       }

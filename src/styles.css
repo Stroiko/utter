@@ -149,8 +149,68 @@ input {
 /* Pages */
 
 .main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.main-body {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 44px 56px 64px;
+  padding: 4px 56px 64px;
+}
+
+/* Own title bar: the Windows frame is hidden (see window_frame.rs). */
+
+.titlebar {
+  display: flex;
+  flex: none;
+  height: 40px;
+}
+
+.titlebar-drag {
+  flex: 1;
+}
+
+.titlebar-buttons {
+  display: flex;
+}
+
+.titlebar-button {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: default;
+}
+
+.titlebar-button svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.titlebar-button:hover {
+  background: var(--line);
+  color: var(--text);
+}
+
+.titlebar-close:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+
+.titlebar-button:focus-visible {
+  outline-offset: -2px;
 }
 
 .page {

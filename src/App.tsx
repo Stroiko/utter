@@ -6,6 +6,7 @@ import { Home } from "./pages/Home";
 import { Placeholder } from "./pages/Placeholder";
 import { Settings } from "./pages/Settings";
 import { TestingDialog } from "./components/TestingDialog";
+import { TitleBar } from "./components/TitleBar";
 import { appErrors, onAppError, type AppError, type HistoryEntry } from "./lib/api";
 
 const ERROR_HEADLINE: Record<AppError["kind"], string> = {
@@ -37,24 +38,27 @@ export default function App() {
     <div className="shell">
       <Sidebar page={page} onNavigate={setPage} />
       <main className="main">
-        {appError && (
-          <div className="app-error" role="alert">
-            <strong>{ERROR_HEADLINE[appError.kind]}</strong>
-            <span className="app-error-detail">{appError.message}</span>
-            <button onClick={() => setAppError(null)} aria-label="Dismiss">
-              Dismiss
-            </button>
-          </div>
-        )}
-        {page === "home" ? (
-          <Home onMarkForTesting={(entry, update) => setTesting({ entry, update })} />
-        ) : page === "dictionary" ? (
-          <Dictionary />
-        ) : page === "settings" ? (
-          <Settings />
-        ) : (
-          <Placeholder {...PLACEHOLDERS[page]} />
-        )}
+        <TitleBar />
+        <div className="main-body">
+          {appError && (
+            <div className="app-error" role="alert">
+              <strong>{ERROR_HEADLINE[appError.kind]}</strong>
+              <span className="app-error-detail">{appError.message}</span>
+              <button onClick={() => setAppError(null)} aria-label="Dismiss">
+                Dismiss
+              </button>
+            </div>
+          )}
+          {page === "home" ? (
+            <Home onMarkForTesting={(entry, update) => setTesting({ entry, update })} />
+          ) : page === "dictionary" ? (
+            <Dictionary />
+          ) : page === "settings" ? (
+            <Settings />
+          ) : (
+            <Placeholder {...PLACEHOLDERS[page]} />
+          )}
+        </div>
       </main>
       {testing && <TestingDialog entry={testing.entry} onSaved={testing.update} onClose={() => setTesting(null)} />}
     </div>
