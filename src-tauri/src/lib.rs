@@ -59,6 +59,7 @@ fn dictation_loop(app: AppHandle) -> anyhow::Result<()> {
             }
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         };
+        log::info!("hotkey: {:?}", event.output);
         match event.output {
             ChordOutput::PttDown => dictation.on_ptt_down(Target {
                 process_name: foreground::process_name_of(event.foreground),

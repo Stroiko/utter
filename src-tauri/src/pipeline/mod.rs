@@ -115,6 +115,7 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             return None;
         };
         if started.elapsed() < self.min_press {
+            log::info!("press shorter than {:?}; discarded", self.min_press);
             self.recorder.cancel();
             self.set_state(State::Idle);
             return None;
