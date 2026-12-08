@@ -5,16 +5,19 @@ use std::time::{Duration, Instant};
 
 use crate::asr::Transcriber;
 use crate::audio::Recorder;
-use crate::paste::Paster;
+use crate::paste::{PasteOutcome, Paster, Target};
 
 /// Presses shorter than this are treated as accidental and discarded.
 pub const MIN_PRESS: Duration = Duration::from_millis(500);
+
+/// A recording still running after this long is cancelled (e.g. a key-up Windows never delivered).
+pub const MAX_RECORDING: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug)]
 pub enum State {
     Idle,
     /// `target` is the foreground app at key-down; the paste goes there.
-    Recording { started: Instant, target: Option<String> },
+    Recording { started: Instant, target: Target },
     Transcribing,
 }
 
@@ -37,6 +40,8 @@ pub struct DictationResult {
     pub asr_ms: u64,
     /// Key release → paste sent.
     pub total_ms: u64,
+    /// False when the transcript was left on the clipboard instead (focus moved, input blocked).
+    pub pasted: bool,
 }
 
 pub type StateListener = Box<dyn FnMut(&'static str) + Send>;
@@ -46,13 +51,29 @@ pub struct Dictation<R: Recorder, T: Transcriber, P: Paster> {
     transcriber: T,
     paster: P,
     min_press: Duration,
+    max_recording: Duration,
     state: State,
     listener: Option<StateListener>,
 }
 
 impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
     pub fn new(recorder: R, transcriber: T, paster: P, min_press: Duration) -> Self {
-        Self { recorder, transcriber, paster, min_press, state: State::Idle, listener: None }
+        Self { recorder, transcriber, paster, min_press, max_recording: MAX_RECORDING, state: State::Idle, listener: None }
+    }
+
+    pub fn set_max_recording(&mut self, max: Duration) {
+        self.max_recording = max;
+    }
+
+    /// Call periodically (about once a second). Cancels a recording that has run past the maximum.
+    pub fn on_tick(&mut self) {
+        if let State::Recording { started, .. } = &self.state {
+            if started.elapsed() >= self.max_recording {
+                log::warn!("recording exceeded {:?}; cancelled", self.max_recording);
+                self.recorder.cancel();
+                self.set_state(State::Idle);
+            }
+        }
     }
 
     pub fn set_state_listener(&mut self, listener: StateListener) {
@@ -71,7 +92,7 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
         }
     }
 
-    pub fn on_ptt_down(&mut self, target: Option<String>) {
+    pub fn on_ptt_down(&mut self, target: Target) {
         if !matches!(self.state, State::Idle) {
             return;
         }
@@ -100,12 +121,12 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
         }
         let released = Instant::now();
         self.set_state(State::Transcribing);
-        let result = self.finish(released, target.as_deref());
+        let result = self.finish(released, &target);
         self.set_state(State::Idle);
         result
     }
 
-    fn finish(&mut self, released: Instant, target: Option<&str>) -> Option<DictationResult> {
+    fn finish(&mut self, released: Instant, target: &Target) -> Option<DictationResult> {
         let samples = self.recorder.stop().map_err(|e| log::error!("stop recording: {e:#}")).ok()?;
         let audio_ms = samples.len() as u64 * 1000 / 16_000;
         let asr_start = Instant::now();
@@ -116,8 +137,14 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             log::info!("empty transcript ({audio_ms} ms of audio); nothing pasted");
             return None;
         }
-        self.paster.paste(&text, target).map_err(|e| log::error!("paste: {e:#}")).ok()?;
-        Some(DictationResult { text, audio_ms, asr_ms, total_ms: released.elapsed().as_millis() as u64 })
+        let outcome = self.paster.paste(&text, target).map_err(|e| log::error!("paste: {e:#}")).ok()?;
+        Some(DictationResult {
+            text,
+            audio_ms,
+            asr_ms,
+            total_ms: released.elapsed().as_millis() as u64,
+            pasted: outcome == PasteOutcome::Pasted,
+        })
     }
 }
 
@@ -126,7 +153,7 @@ mod tests {
     use super::*;
     use crate::asr::Transcriber;
     use crate::audio::Recorder;
-    use crate::paste::Paster;
+    use crate::paste::{PasteOutcome, Paster, Target};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -155,12 +182,16 @@ mod tests {
         }
     }
 
-    struct FakePaster(Log);
+    struct FakePaster(Log, PasteOutcome);
     impl Paster for FakePaster {
-        fn paste(&mut self, text: &str, target: Option<&str>) -> anyhow::Result<()> {
-            self.0.lock().unwrap().push(format!("paste({text}, {target:?})"));
-            Ok(())
+        fn paste(&mut self, text: &str, target: &Target) -> anyhow::Result<PasteOutcome> {
+            self.0.lock().unwrap().push(format!("paste({text}, {:?})", target.process_name));
+            Ok(self.1)
         }
+    }
+
+    fn tgt(process: &str) -> Target {
+        Target { process_name: Some(process.into()), window: 1 }
     }
 
     const MIN_PRESS: Duration = Duration::from_millis(50);
@@ -170,14 +201,14 @@ mod tests {
         let d = Dictation::new(
             FakeRecorder(log.clone()),
             FakeTranscriber(log.clone(), transcript),
-            FakePaster(log.clone()),
+            FakePaster(log.clone(), PasteOutcome::Pasted),
             MIN_PRESS,
         );
         (d, log)
     }
 
     fn hold(d: &mut Dictation<FakeRecorder, FakeTranscriber, FakePaster>, target: Option<&str>, ms: u64) -> Option<DictationResult> {
-        d.on_ptt_down(target.map(String::from));
+        d.on_ptt_down(target.map(tgt).unwrap_or_default());
         std::thread::sleep(Duration::from_millis(ms));
         d.on_ptt_up()
     }
@@ -188,6 +219,7 @@ mod tests {
         let result = hold(&mut d, Some("notepad.exe"), 80).expect("a result");
         assert_eq!(result.text, "Hello world.");
         assert_eq!(result.audio_ms, 1000);
+        assert!(result.pasted);
         assert_eq!(
             *log.lock().unwrap(),
             vec!["rec.start", "rec.stop", "asr", "paste(Hello world., Some(\"notepad.exe\"))"]
@@ -214,7 +246,7 @@ mod tests {
     #[test]
     fn abort_while_recording_cancels_and_returns_to_idle() {
         let (mut d, log) = dictation("Hello world.");
-        d.on_ptt_down(None);
+        d.on_ptt_down(Target::default());
         d.on_abort();
         assert_eq!(*log.lock().unwrap(), vec!["rec.start", "rec.cancel"]);
         assert!(matches!(d.state(), State::Idle));
@@ -224,8 +256,8 @@ mod tests {
     #[test]
     fn second_key_down_while_recording_is_ignored() {
         let (mut d, log) = dictation("Hello world.");
-        d.on_ptt_down(Some("a.exe".into()));
-        d.on_ptt_down(Some("b.exe".into()));
+        d.on_ptt_down(tgt("a.exe"));
+        d.on_ptt_down(tgt("b.exe"));
         std::thread::sleep(Duration::from_millis(80));
         d.on_ptt_up();
         let log = log.lock().unwrap();
@@ -241,5 +273,33 @@ mod tests {
         d.set_state_listener(Box::new(move |name| s.lock().unwrap().push(name)));
         hold(&mut d, None, 80);
         assert_eq!(*seen.lock().unwrap(), vec!["recording", "transcribing", "idle"]);
+    }
+
+    #[test]
+    fn transcript_left_on_clipboard_is_still_a_result_marked_not_pasted() {
+        let log: Log = Default::default();
+        let mut d = Dictation::new(
+            FakeRecorder(log.clone()),
+            FakeTranscriber(log.clone(), "Hello world."),
+            FakePaster(log.clone(), PasteOutcome::LeftOnClipboard),
+            MIN_PRESS,
+        );
+        let r = hold(&mut d, Some("notepad.exe"), 80).expect("a result");
+        assert_eq!(r.text, "Hello world.");
+        assert!(!r.pasted);
+    }
+
+    #[test]
+    fn recording_past_max_length_is_cancelled_on_tick() {
+        let (mut d, log) = dictation("Hello world.");
+        d.set_max_recording(Duration::from_millis(30));
+        d.on_ptt_down(tgt("notepad.exe"));
+        d.on_tick();
+        assert!(matches!(d.state(), State::Recording { .. }));
+        std::thread::sleep(Duration::from_millis(50));
+        d.on_tick();
+        assert!(matches!(d.state(), State::Idle));
+        assert_eq!(log.lock().unwrap().last().unwrap(), "rec.cancel");
+        assert!(d.on_ptt_up().is_none());
     }
 }

@@ -41,6 +41,23 @@ impl ChordTracker {
         Self::default()
     }
 
+    /// Corrects the tracked modifier state from the physical key state. Low-level hooks miss
+    /// key-ups on the secure desktop (Ctrl+Alt+Del, UAC) and in elevated windows; without this a
+    /// stuck flag would start the mic on the next tap of the other key.
+    pub fn sync(&mut self, ctrl_down: bool, win_down: bool) -> Vec<ChordOutput> {
+        let mut out = Vec::new();
+        if self.active && !(ctrl_down && win_down) {
+            self.active = false;
+            out.push(ChordOutput::PttUp);
+        }
+        self.ctrl = ctrl_down;
+        self.win = win_down;
+        if !ctrl_down && !win_down {
+            self.aborted = false;
+        }
+        out
+    }
+
     pub fn feed(&mut self, ev: KeyEvent) -> Vec<ChordOutput> {
         let mut out = Vec::new();
         match ev {
@@ -141,6 +158,31 @@ mod tests {
         let mut t = ChordTracker::new();
         feed_all(&mut t, &[Down(Ctrl), Down(Win), Down(Other(LEFT_ARROW)), Up(Other(LEFT_ARROW)), Up(Win), Up(Ctrl)]);
         assert_eq!(feed_all(&mut t, &[Down(Ctrl), Down(Win)]), vec![InjectMaskKey, PttDown]);
+    }
+
+    #[test]
+    fn missed_ctrl_up_is_corrected_by_sync() {
+        // Ctrl+Alt+Del: the hook never sees Ctrl go up.
+        let mut t = ChordTracker::new();
+        t.feed(Down(Ctrl));
+        assert_eq!(t.sync(false, false), vec![]);
+        assert_eq!(t.feed(Down(Win)), vec![]);
+    }
+
+    #[test]
+    fn missed_key_up_during_chord_ends_ptt_on_sync() {
+        let mut t = ChordTracker::new();
+        feed_all(&mut t, &[Down(Ctrl), Down(Win)]);
+        assert_eq!(t.sync(true, false), vec![PttUp]);
+        assert_eq!(t.feed(Up(Ctrl)), vec![]);
+    }
+
+    #[test]
+    fn sync_matching_state_changes_nothing() {
+        let mut t = ChordTracker::new();
+        feed_all(&mut t, &[Down(Ctrl), Down(Win)]);
+        assert_eq!(t.sync(true, true), vec![]);
+        assert_eq!(t.feed(Up(Win)), vec![PttUp]);
     }
 
     #[test]

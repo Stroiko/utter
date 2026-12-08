@@ -9,30 +9,41 @@ mod chord;
 pub use chord::{ChordOutput, ChordTracker, Key, KeyEvent};
 
 use std::sync::mpsc::Sender;
+use std::time::Instant;
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL,
+    VK_LWIN, VK_RWIN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, SetWindowsHookExW, TranslateMessage, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
     MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 /// Unassigned virtual-key code, used as the "mask" key (the same trick AutoHotkey uses).
 const VK_MASK: u16 = 0xE8;
 
+/// A push-to-talk event plus what the hook saw at that instant.
+#[derive(Debug, Clone, Copy)]
+pub struct HotkeyEvent {
+    pub output: ChordOutput,
+    pub at: Instant,
+    /// Foreground HWND as an integer, captured inside the hook (0 if none).
+    pub foreground: isize,
+}
+
 struct HookState {
     tracker: ChordTracker,
-    tx: Sender<ChordOutput>,
+    tx: Sender<HotkeyEvent>,
 }
 
 static STATE: OnceLock<Mutex<HookState>> = OnceLock::new();
 
 /// Installs the hook on a dedicated thread. Push-to-talk events (`PttDown`, `PttUp`, `PttAbort`)
 /// are sent on `tx`; `InjectMaskKey` is handled inside the hook and never sent.
-pub fn spawn_hook(tx: Sender<ChordOutput>) -> anyhow::Result<()> {
+pub fn spawn_hook(tx: Sender<HotkeyEvent>) -> anyhow::Result<()> {
     STATE
         .set(Mutex::new(HookState { tracker: ChordTracker::new(), tx }))
         .map_err(|_| anyhow::anyhow!("keyboard hook already installed"))?;
@@ -82,11 +93,15 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         if let (false, Some(ev)) = (injected, ev) {
             if let Some(state) = STATE.get() {
                 if let Ok(mut s) = state.lock() {
-                    for out in s.tracker.feed(ev) {
+                    // Physical state before this event; corrects key-ups the hook never saw.
+                    let mut outs = s.tracker.sync(is_down(&[VK_CONTROL]), is_down(&[VK_LWIN, VK_RWIN]));
+                    outs.extend(s.tracker.feed(ev));
+                    for out in outs {
                         match out {
                             ChordOutput::InjectMaskKey => send_mask_key(),
                             other => {
-                                let _ = s.tx.send(other);
+                                let foreground = unsafe { GetForegroundWindow() }.0 as isize;
+                                let _ = s.tx.send(HotkeyEvent { output: other, at: Instant::now(), foreground });
                             }
                         }
                     }
@@ -95,6 +110,10 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+fn is_down(keys: &[VIRTUAL_KEY]) -> bool {
+    keys.iter().any(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) } as u16 & 0x8000 != 0)
 }
 
 fn send_mask_key() {

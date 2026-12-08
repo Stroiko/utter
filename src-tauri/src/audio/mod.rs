@@ -36,11 +36,9 @@ pub struct MicRecorder {
 }
 
 impl MicRecorder {
-    pub fn new_default() -> anyhow::Result<Self> {
-        cpal::default_host()
-            .default_input_device()
-            .ok_or_else(|| anyhow!("no microphone found"))?;
-        Ok(Self { session: None })
+    /// The device is looked up on every , so a mic plugged in later just works.
+    pub fn new_default() -> Self {
+        Self { session: None }
     }
 
     fn end_session(&mut self) -> Option<(Vec<f32>, u16, u32)> {

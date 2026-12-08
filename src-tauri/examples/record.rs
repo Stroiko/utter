@@ -8,7 +8,7 @@ use utter_lib::audio::{MicRecorder, Recorder};
 
 fn main() -> anyhow::Result<()> {
     let mut asr = ParakeetTranscriber::load(&default_model_dir(), Device::Cpu)?;
-    let mut mic = MicRecorder::new_default()?;
+    let mut mic = MicRecorder::new_default();
     println!("Recording 3 s... speak now");
     mic.start()?;
     std::thread::sleep(Duration::from_secs(3));

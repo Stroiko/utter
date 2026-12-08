@@ -5,14 +5,15 @@ pub mod hotkey;
 pub mod paste;
 pub mod pipeline;
 
-use std::sync::mpsc;
-use std::time::Instant;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter};
 
 use asr::{default_model_dir, Device, ParakeetTranscriber};
 use audio::MicRecorder;
-use hotkey::ChordOutput;
+use hotkey::{ChordOutput, HotkeyEvent};
+use paste::Target;
 use pipeline::{Dictation, MIN_PRESS};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -22,15 +23,12 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let handle = app.handle().clone();
-            let (tx, rx) = mpsc::channel::<ChordOutput>();
-            hotkey::spawn_hook(tx)?;
-            std::thread::Builder::new()
-                .name("utter-dictation".into())
-                .spawn(move || {
-                    if let Err(e) = dictation_loop(rx, handle) {
-                        log::error!("dictation stopped: {e:#}");
-                    }
-                })?;
+            std::thread::Builder::new().name("utter-dictation".into()).spawn(move || {
+                if let Err(e) = dictation_loop(handle.clone()) {
+                    log::error!("dictation unavailable: {e:#}");
+                    let _ = handle.emit("utter://error", format!("{e:#}"));
+                }
+            })?;
             Ok(())
         })
         .run(tauri::generate_context!())
@@ -38,33 +36,48 @@ pub fn run() {
 }
 
 /// Owns the warm model and runs one dictation at a time, in the order hotkey events arrive.
-fn dictation_loop(rx: mpsc::Receiver<ChordOutput>, app: AppHandle) -> anyhow::Result<()> {
+/// The keyboard hook is only installed once everything it drives is ready.
+fn dictation_loop(app: AppHandle) -> anyhow::Result<()> {
     let t0 = Instant::now();
     let transcriber = ParakeetTranscriber::load(&default_model_dir(), Device::Cpu)?;
-    log::info!("model ready in {} ms; hold Ctrl+Win to dictate", t0.elapsed().as_millis());
-
-    let mut dictation = Dictation::new(MicRecorder::new_default()?, transcriber, paste::system_paster()?, MIN_PRESS);
+    let mut dictation = Dictation::new(MicRecorder::new_default(), transcriber, paste::system_paster()?, MIN_PRESS);
+    let events = app.clone();
     dictation.set_state_listener(Box::new(move |state| {
-        let _ = app.emit("utter://state", state);
+        let _ = events.emit("utter://state", state);
     }));
 
-    for event in rx {
-        match event {
-            ChordOutput::PttDown => dictation.on_ptt_down(foreground::foreground_process_name()),
+    let (tx, rx) = mpsc::channel::<HotkeyEvent>();
+    hotkey::spawn_hook(tx)?;
+    log::info!("ready in {} ms; hold Ctrl+Win to dictate", t0.elapsed().as_millis());
+
+    loop {
+        let event = match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(event) => event,
+            Err(RecvTimeoutError::Timeout) => {
+                dictation.on_tick();
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        };
+        match event.output {
+            ChordOutput::PttDown => dictation.on_ptt_down(Target {
+                process_name: foreground::process_name_of(event.foreground),
+                window: event.foreground,
+            }),
             ChordOutput::PttAbort => dictation.on_abort(),
             ChordOutput::PttUp => {
                 if let Some(r) = dictation.on_ptt_up() {
                     log::info!(
-                        "dictated {} chars | audio {} ms | asr {} ms | release->paste {} ms",
+                        "dictated {} chars | audio {} ms | asr {} ms | release->paste {} ms | {}",
                         r.text.chars().count(),
                         r.audio_ms,
                         r.asr_ms,
-                        r.total_ms
+                        r.total_ms,
+                        if r.pasted { "pasted" } else { "left on clipboard" }
                     );
                 }
             }
             ChordOutput::InjectMaskKey => {}
         }
     }
-    Ok(())
 }

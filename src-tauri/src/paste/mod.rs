@@ -1,5 +1,8 @@
 //! Paste text at the cursor: put it on the clipboard, send the paste keystroke, then restore
 //! whatever the user had on the clipboard before.
+//!
+//! If the paste may not have landed (focus moved, modifiers still held, input blocked), the
+//! transcript is left on the clipboard instead, so the user can paste it by hand.
 
 mod combo;
 
@@ -11,6 +14,22 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_INSERT, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+/// Where the user was typing when they pressed the hotkey.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Target {
+    pub process_name: Option<String>,
+    /// Foreground HWND at key-down, as an integer. 0 = unknown (skip the focus check).
+    pub window: isize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteOutcome {
+    Pasted,
+    /// The paste wasn't sent (or may not have landed); the transcript is on the clipboard.
+    LeftOnClipboard,
+}
 
 pub trait Clipboard {
     /// `None` when the clipboard is empty or holds something other than text.
@@ -19,11 +38,15 @@ pub trait Clipboard {
 }
 
 pub trait KeySender {
-    fn send(&mut self, combo: PasteCombo);
+    /// Waits for Win/Ctrl/Shift/Alt to be physically released. `false` if still held at timeout.
+    fn wait_for_modifiers_released(&mut self) -> bool;
+    fn foreground_window(&self) -> isize;
+    /// `false` if Windows didn't accept all the input (e.g. blocked by an elevated window).
+    fn send(&mut self, combo: PasteCombo) -> bool;
 }
 
 pub trait Paster: Send {
-    fn paste(&mut self, text: &str, process_name: Option<&str>) -> anyhow::Result<()>;
+    fn paste(&mut self, text: &str, target: &Target) -> anyhow::Result<PasteOutcome>;
 }
 
 /// Clipboard-based paste. Restores the previous clipboard text after `restore_delay`, giving the
@@ -41,21 +64,37 @@ impl<C: Clipboard, K: KeySender> ClipboardPaster<C, K> {
 }
 
 impl<C: Clipboard + Send, K: KeySender + Send> Paster for ClipboardPaster<C, K> {
-    fn paste(&mut self, text: &str, process_name: Option<&str>) -> anyhow::Result<()> {
+    fn paste(&mut self, text: &str, target: &Target) -> anyhow::Result<PasteOutcome> {
         let previous = self.clipboard.get_text();
         self.clipboard.set_text(text)?;
-        self.keys.send(process_name.map(combo_for).unwrap_or(PasteCombo::CtrlV));
+
+        // Holding Win while we send Ctrl+V would open clipboard history instead of pasting.
+        if !self.keys.wait_for_modifiers_released() {
+            log::warn!("hotkey modifiers still held; transcript left on clipboard");
+            return Ok(PasteOutcome::LeftOnClipboard);
+        }
+        if target.window != 0 && self.keys.foreground_window() != target.window {
+            log::warn!("focus moved to another window; transcript left on clipboard");
+            return Ok(PasteOutcome::LeftOnClipboard);
+        }
+        let combo = target.process_name.as_deref().map(combo_for).unwrap_or(PasteCombo::CtrlV);
+        if !self.keys.send(combo) {
+            log::warn!("paste keystroke was blocked; transcript left on clipboard");
+            return Ok(PasteOutcome::LeftOnClipboard);
+        }
         if let Some(prev) = previous {
             std::thread::sleep(self.restore_delay);
             self.clipboard.set_text(&prev)?;
         }
-        Ok(())
+        Ok(PasteOutcome::Pasted)
     }
 }
 
 pub const DEFAULT_RESTORE_DELAY: Duration = Duration::from_millis(250);
+const MODIFIER_RELEASE_TIMEOUT: Duration = Duration::from_millis(1000);
 
-/// The real Windows clipboard.
+/// The real Windows clipboard. Our writes are kept out of clipboard history (Win+V) and cloud
+/// clipboard sync, so dictations don't pile up there.
 pub struct SystemClipboard(arboard::Clipboard);
 
 impl SystemClipboard {
@@ -69,7 +108,8 @@ impl Clipboard for SystemClipboard {
         self.0.get_text().ok()
     }
     fn set_text(&mut self, s: &str) -> anyhow::Result<()> {
-        Ok(self.0.set_text(s)?)
+        use arboard::SetExtWindows;
+        Ok(self.0.set().exclude_from_history().exclude_from_cloud().text(s)?)
     }
 }
 
@@ -77,10 +117,27 @@ impl Clipboard for SystemClipboard {
 pub struct WinKeySender;
 
 impl KeySender for WinKeySender {
-    fn send(&mut self, combo: PasteCombo) {
-        // If the user still physically holds Win/Ctrl/Shift/Alt from the hotkey, our Ctrl+V would
-        // become e.g. Win+V (clipboard history). Wait briefly for them to let go.
-        wait_for_modifiers_released(Duration::from_millis(1000));
+    fn wait_for_modifiers_released(&mut self) -> bool {
+        let start = Instant::now();
+        let held = || {
+            [VK_LWIN, VK_RWIN, VK_CONTROL, VK_SHIFT, VK_MENU]
+                .iter()
+                .any(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) } as u16 & 0x8000 != 0)
+        };
+        while held() {
+            if start.elapsed() >= MODIFIER_RELEASE_TIMEOUT {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+
+    fn foreground_window(&self) -> isize {
+        unsafe { GetForegroundWindow() }.0 as isize
+    }
+
+    fn send(&mut self, combo: PasteCombo) -> bool {
         let (modifier, key, key_flags) = match combo {
             PasteCombo::CtrlV => (VK_CONTROL, VIRTUAL_KEY(b'V' as u16), KEYBD_EVENT_FLAGS(0)),
             PasteCombo::ShiftInsert => (VK_SHIFT, VK_INSERT, KEYEVENTF_EXTENDEDKEY),
@@ -91,9 +148,8 @@ impl KeySender for WinKeySender {
             key_input(key, key_flags | KEYEVENTF_KEYUP),
             key_input(modifier, KEYEVENTF_KEYUP),
         ];
-        unsafe {
-            SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
-        }
+        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+        sent as usize == inputs.len()
     }
 }
 
@@ -101,18 +157,6 @@ fn key_input(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
-    }
-}
-
-fn wait_for_modifiers_released(timeout: Duration) {
-    let start = Instant::now();
-    let held = || {
-        [VK_LWIN, VK_RWIN, VK_CONTROL, VK_SHIFT, VK_MENU]
-            .iter()
-            .any(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) } as u16 & 0x8000 != 0)
-    };
-    while held() && start.elapsed() < timeout {
-        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -147,48 +191,88 @@ mod tests {
 
     struct FakeKeys {
         log: Log,
+        foreground: isize,
+        modifiers_released: bool,
+        send_ok: bool,
     }
     impl KeySender for FakeKeys {
-        fn send(&mut self, combo: PasteCombo) {
+        fn wait_for_modifiers_released(&mut self) -> bool {
+            self.modifiers_released
+        }
+        fn foreground_window(&self) -> isize {
+            self.foreground
+        }
+        fn send(&mut self, combo: PasteCombo) -> bool {
             self.log.lock().unwrap().push(format!("send({combo:?})"));
+            self.send_ok
         }
     }
 
-    fn paster(prev: Option<&str>) -> (ClipboardPaster<FakeClipboard, FakeKeys>, Log) {
+    const NOTEPAD: isize = 42;
+
+    fn target(process: &str) -> Target {
+        Target { process_name: Some(process.into()), window: NOTEPAD }
+    }
+
+    fn paster_with(prev: Option<&str>, keys: impl FnOnce(&mut FakeKeys)) -> (ClipboardPaster<FakeClipboard, FakeKeys>, Log) {
         let log: Log = Default::default();
-        let p = ClipboardPaster::new(
-            FakeClipboard { log: log.clone(), content: prev.map(String::from) },
-            FakeKeys { log: log.clone() },
-            Duration::ZERO,
-        );
+        let mut k = FakeKeys { log: log.clone(), foreground: NOTEPAD, modifiers_released: true, send_ok: true };
+        keys(&mut k);
+        let p = ClipboardPaster::new(FakeClipboard { log: log.clone(), content: prev.map(String::from) }, k, Duration::ZERO);
         (p, log)
+    }
+
+    fn paster(prev: Option<&str>) -> (ClipboardPaster<FakeClipboard, FakeKeys>, Log) {
+        paster_with(prev, |_| {})
     }
 
     #[test]
     fn paste_sets_text_then_sends_combo_then_restores_previous() {
         let (mut p, log) = paster(Some("old"));
-        p.paste("hello", Some("notepad.exe")).unwrap();
+        assert_eq!(p.paste("hello", &target("notepad.exe")).unwrap(), PasteOutcome::Pasted);
         assert_eq!(*log.lock().unwrap(), vec!["get", "set(hello)", "send(CtrlV)", "set(old)"]);
     }
 
     #[test]
     fn paste_does_not_restore_when_clipboard_was_empty() {
         let (mut p, log) = paster(None);
-        p.paste("hello", Some("notepad.exe")).unwrap();
+        p.paste("hello", &target("notepad.exe")).unwrap();
         assert_eq!(*log.lock().unwrap(), vec!["get", "set(hello)", "send(CtrlV)"]);
     }
 
     #[test]
     fn paste_into_vscode_uses_shift_insert() {
         let (mut p, log) = paster(None);
-        p.paste("hello", Some("Code.exe")).unwrap();
+        p.paste("hello", &target("Code.exe")).unwrap();
         assert!(log.lock().unwrap().contains(&"send(ShiftInsert)".to_string()));
     }
 
     #[test]
-    fn unknown_target_uses_ctrl_v() {
-        let (mut p, log) = paster(None);
-        p.paste("hello", None).unwrap();
+    fn unknown_target_uses_ctrl_v_without_focus_check() {
+        let (mut p, log) = paster_with(None, |k| k.foreground = 7);
+        let unknown = Target { process_name: None, window: 0 };
+        assert_eq!(p.paste("hello", &unknown).unwrap(), PasteOutcome::Pasted);
         assert!(log.lock().unwrap().contains(&"send(CtrlV)".to_string()));
+    }
+
+    #[test]
+    fn focus_changed_leaves_transcript_on_clipboard_without_sending() {
+        let (mut p, log) = paster_with(Some("old"), |k| k.foreground = 7);
+        assert_eq!(p.paste("hello", &target("notepad.exe")).unwrap(), PasteOutcome::LeftOnClipboard);
+        assert_eq!(*log.lock().unwrap(), vec!["get", "set(hello)"]);
+    }
+
+    #[test]
+    fn modifiers_still_held_leaves_transcript_on_clipboard() {
+        let (mut p, log) = paster_with(Some("old"), |k| k.modifiers_released = false);
+        assert_eq!(p.paste("hello", &target("notepad.exe")).unwrap(), PasteOutcome::LeftOnClipboard);
+        assert_eq!(*log.lock().unwrap(), vec!["get", "set(hello)"]);
+    }
+
+    #[test]
+    fn blocked_sendinput_does_not_restore_over_transcript() {
+        let (mut p, log) = paster_with(Some("old"), |k| k.send_ok = false);
+        assert_eq!(p.paste("hello", &target("notepad.exe")).unwrap(), PasteOutcome::LeftOnClipboard);
+        assert_eq!(*log.lock().unwrap(), vec!["get", "set(hello)", "send(CtrlV)"]);
     }
 }

@@ -1,7 +1,7 @@
 //! The app the user is typing into.
 
 use windows::core::PWSTR;
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -9,8 +9,13 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThre
 
 /// File name of the foreground window's process, e.g. `"Code.exe"`.
 pub fn foreground_process_name() -> Option<String> {
+    process_name_of(unsafe { GetForegroundWindow() }.0 as isize)
+}
+
+/// File name of the process that owns window `hwnd` (an HWND as an integer).
+pub fn process_name_of(hwnd: isize) -> Option<String> {
     unsafe {
-        let hwnd = GetForegroundWindow();
+        let hwnd = HWND(hwnd as *mut core::ffi::c_void);
         if hwnd.is_invalid() {
             return None;
         }

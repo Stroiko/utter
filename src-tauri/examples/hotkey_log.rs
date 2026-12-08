@@ -11,7 +11,7 @@ fn main() -> anyhow::Result<()> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(30) {
         if let Ok(ev) = rx.recv_timeout(Duration::from_millis(200)) {
-            println!("{:>6} ms  {ev:?}", start.elapsed().as_millis());
+            println!("{:>6} ms  {:?}", start.elapsed().as_millis(), ev.output);
         }
     }
     Ok(())
