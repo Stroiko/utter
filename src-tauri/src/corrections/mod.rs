@@ -2,7 +2,10 @@
 //! word fixes what the model heard, and offer to add it to the dictionary.
 
 mod diff;
+mod session;
 mod span;
+pub mod uia;
 
 pub use diff::{find_correction, Correction};
+pub use session::{Field, Session, Step, POLL_EVERY, WATCH_FOR};
 pub use span::{anchor, locate, Anchors};
