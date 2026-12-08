@@ -1,6 +1,8 @@
 pub mod asr;
 pub mod audio;
+pub mod foreground;
 pub mod hotkey;
+pub mod paste;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
