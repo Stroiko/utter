@@ -23,6 +23,6 @@ fn main() -> anyhow::Result<()> {
     w.finalize()?;
     let peak = samples.iter().fold(0f32, |m, s| m.max(s.abs()));
     println!("peak level {peak:.3}; wrote scratch.wav");
-    println!("transcript: {:?}", asr.transcribe(&samples)?);
+    println!("transcript: {:?}", asr.transcribe(&samples, &[])?);
     Ok(())
 }

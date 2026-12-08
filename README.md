@@ -6,10 +6,26 @@ no subscription, no telemetry, and no graphics card required.
 
 **Status:** in development.
 
+## Building from source
+
+You need Rust (MSVC toolchain), Node 22 + pnpm, the Visual Studio 2022 C++ Build Tools, and CMake
+(`winget install Kitware.CMake`, or point the `CMAKE` environment variable at the `cmake.exe` that
+ships with the VS Build Tools). Then:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\fetch-model.ps1   # ~540 MB, once
+pnpm install
+pnpm tauri dev
+```
+
 ## Credits
 
 - Speech recognition: [NVIDIA Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2),
   licensed under [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/). Model by NVIDIA.
+  Utter uses the [GGUF conversion](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v2-gguf)
+  (Q5_K_M) published by the transcribe.cpp project, also CC-BY-4.0.
+- Speech engine: [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT), whose
+  phrase boosting powers Utter's personal dictionary.
 - Architecture inspired by [Handy](https://github.com/cjpais/Handy) (MIT).
 
 ## License

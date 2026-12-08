@@ -45,6 +45,8 @@ pub struct DictationResult {
 }
 
 pub type StateListener = Box<dyn FnMut(&'static str) + Send>;
+/// Returns the user's current dictionary. Called once per dictation, at key release.
+pub type VocabularySource = Box<dyn FnMut() -> Vec<String> + Send>;
 
 pub struct Dictation<R: Recorder, T: Transcriber, P: Paster> {
     recorder: R,
@@ -54,11 +56,12 @@ pub struct Dictation<R: Recorder, T: Transcriber, P: Paster> {
     max_recording: Duration,
     state: State,
     listener: Option<StateListener>,
+    vocabulary: Option<VocabularySource>,
 }
 
 impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
     pub fn new(recorder: R, transcriber: T, paster: P, min_press: Duration) -> Self {
-        Self { recorder, transcriber, paster, min_press, max_recording: MAX_RECORDING, state: State::Idle, listener: None }
+        Self { recorder, transcriber, paster, min_press, max_recording: MAX_RECORDING, state: State::Idle, listener: None, vocabulary: None }
     }
 
     pub fn set_max_recording(&mut self, max: Duration) {
@@ -74,6 +77,10 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
                 self.set_state(State::Idle);
             }
         }
+    }
+
+    pub fn set_vocabulary_source(&mut self, source: VocabularySource) {
+        self.vocabulary = Some(source);
     }
 
     pub fn set_state_listener(&mut self, listener: StateListener) {
@@ -131,7 +138,8 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
         let samples = self.recorder.stop().map_err(|e| log::error!("stop recording: {e:#}")).ok()?;
         let audio_ms = samples.len() as u64 * 1000 / 16_000;
         let asr_start = Instant::now();
-        let text = self.transcriber.transcribe(&samples).map_err(|e| log::error!("transcribe: {e:#}")).ok()?;
+        let vocabulary = self.vocabulary.as_mut().map(|f| f()).unwrap_or_default();
+        let text = self.transcriber.transcribe(&samples, &vocabulary).map_err(|e| log::error!("transcribe: {e:#}")).ok()?;
         let asr_ms = asr_start.elapsed().as_millis() as u64;
         let text = text.trim().to_string();
         if text.is_empty() {
@@ -177,7 +185,7 @@ mod tests {
 
     struct FakeTranscriber(Log, &'static str);
     impl Transcriber for FakeTranscriber {
-        fn transcribe(&mut self, _: &[f32]) -> anyhow::Result<String> {
+        fn transcribe(&mut self, _: &[f32], _: &[String]) -> anyhow::Result<String> {
             self.0.lock().unwrap().push("asr".into());
             Ok(self.1.to_string())
         }
@@ -208,7 +216,7 @@ mod tests {
         (d, log)
     }
 
-    fn hold(d: &mut Dictation<FakeRecorder, FakeTranscriber, FakePaster>, target: Option<&str>, ms: u64) -> Option<DictationResult> {
+    fn hold<T: Transcriber>(d: &mut Dictation<FakeRecorder, T, FakePaster>, target: Option<&str>, ms: u64) -> Option<DictationResult> {
         d.on_ptt_down(target.map(tgt).unwrap_or_default());
         std::thread::sleep(Duration::from_millis(ms));
         d.on_ptt_up()
@@ -302,5 +310,42 @@ mod tests {
         assert!(matches!(d.state(), State::Idle));
         assert_eq!(log.lock().unwrap().last().unwrap(), "rec.cancel");
         assert!(d.on_ptt_up().is_none());
+    }
+
+    struct VocabTranscriber(Arc<Mutex<Vec<Vec<String>>>>);
+    impl Transcriber for VocabTranscriber {
+        fn transcribe(&mut self, _: &[f32], vocabulary: &[String]) -> anyhow::Result<String> {
+            self.0.lock().unwrap().push(vocabulary.to_vec());
+            Ok("Hello.".into())
+        }
+    }
+
+    #[test]
+    fn vocabulary_is_read_at_each_release_and_passed_to_transcriber() {
+        let log: Log = Default::default();
+        let seen: Arc<Mutex<Vec<Vec<String>>>> = Default::default();
+        let mut d = Dictation::new(
+            FakeRecorder(log.clone()),
+            VocabTranscriber(seen.clone()),
+            FakePaster(log.clone(), PasteOutcome::Pasted),
+            MIN_PRESS,
+        );
+        let mut calls = 0;
+        d.set_vocabulary_source(Box::new(move || {
+            calls += 1;
+            if calls == 1 { vec!["Medusa".into()] } else { vec!["Medusa".into(), "Tauri".into()] }
+        }));
+        hold(&mut d, None, 80);
+        hold(&mut d, None, 80);
+        assert_eq!(*seen.lock().unwrap(), vec![vec!["Medusa".to_string()], vec!["Medusa".to_string(), "Tauri".to_string()]]);
+    }
+
+    #[test]
+    fn no_vocabulary_source_means_empty_vocabulary() {
+        let log: Log = Default::default();
+        let seen: Arc<Mutex<Vec<Vec<String>>>> = Default::default();
+        let mut d = Dictation::new(FakeRecorder(log.clone()), VocabTranscriber(seen.clone()), FakePaster(log, PasteOutcome::Pasted), MIN_PRESS);
+        hold(&mut d, None, 80);
+        assert_eq!(*seen.lock().unwrap(), vec![Vec::<String>::new()]);
     }
 }

@@ -23,6 +23,44 @@ Takeaways:
 - At ~26x real time, a 10 s dictation would take about 0.4 s of ASR on this CPU (extrapolated, not measured).
 - The fixture is clean TTS audio. Real-microphone numbers come from the end-to-end runs below.
 
+## Engine comparison: transcribe.cpp vs ONNX (M2a Task 1, 2026-12-07)
+
+Fixtures: `sample-en.wav` (5.47 s) and `names-en.wav` (5.57 s, Windows TTS: "Deploy it with Kubernetes and
+Tauri, then ask Siobhan to review the Medusa build."). Vocabulary = Kubernetes, Tauri, Siobhan, Medusa.
+CPU only, median of 10 runs after a warm-up.
+
+| Engine / model | Load | sample | names, no vocab | names, vocab | Peak RAM (whole bench) |
+|---|---|---|---|---|---|
+| ONNX int8 (transcribe-rs, M1) | 956 ms | 196–214 ms | "Torai", "Syaban" (2/4) | n/a | ~733 MB working set in app |
+| transcribe.cpp Q8_0 (730 MB) | 190 ms | 264 ms | "Tori", "Syaban" (2/4) | **4/4**, 280 ms | 1,071 MB |
+| transcribe.cpp **Q5_K_M (539 MB)** | 174 ms | **213 ms** | "Tori", "Siobin" (2/4) | **4/4**, 234 ms | 889 MB |
+
+With the vocabulary, sample-en.wav is unchanged on both GGUF models (exact transcript).
+
+### Dictionary size (Q5_K_M, `bench_asr`, release, median of 10)
+
+| Dictionary | sample-en | names-en | names-en output |
+|---|---|---|---|
+| 0 words | 221 ms | 205 ms | "Tori", "Siobin" |
+| 500 words (496 generated + the 4 names) | 222 ms | 205 ms | all 4 names right; sample unchanged |
+
+### Known limitation: over-boosting similar words
+
+transcribe.cpp 0.6.0 doesn't expose a boost strength. A dictionary word that starts like a spoken
+word can bend it: with only "Udemy" in the dictionary, the fixture's "Utter" comes out "Udder"
+("Udon" does the same). Pinned by the `known_over_boost_similar_word_prefix_bends_a_spoken_word`
+test. Not yet seen with real voice; watch for it in M2a demos.
+
+## Idle RAM in the app (`pnpm tauri dev`, 20 s after "ready", no dictation yet)
+
+| Date | Engine | Startup to ready | Working set | Private |
+|---|---|---|---|---|
+| 2026-12-07 | ONNX int8 (M1) | ~1,000 ms | 733 MB | n/a |
+| 2026-12-07 | transcribe.cpp Q5_K_M (M2a) | **189 ms** | **508 MB** | 330 MB |
+
+Debug build of Utter's own code (dependencies optimized). Re-measure on the release installer before
+quoting on camera.
+
 ## End-to-end (key release → text pasted)
 
 `pnpm tauri dev` (dependencies built with opt-level 3), CPU, Kevin's real mic, pasting into Notepad.
@@ -37,6 +75,10 @@ so text appears on screen about 250 ms earlier than that column.
 
 Accuracy note (first real test): everyday words came out right. A project name ("Medusa") was
 misheard as "reducibility", which is the expected weakness on names and jargon (see Dictionary, M5).
+
+Second real test (2026-12-08, transcribe.cpp Q5_K_M, **empty dictionary**): Kevin said "Medusa" and it
+came out "Medusa". So the miss is not reliable on this engine. The M2a before/after demo needs a word
+that this engine gets wrong repeatedly with an empty dictionary (check 3 tries before filming).
 
 ## Paste matrix
 
