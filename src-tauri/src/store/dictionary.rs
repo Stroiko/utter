@@ -57,6 +57,9 @@ impl Store {
         if word.is_empty() {
             bail!("word is empty");
         }
+        if word.chars().any(char::is_control) {
+            bail!("words can't contain tabs, line breaks or other control characters");
+        }
         if word.chars().count() > MAX_WORD_LEN {
             bail!("words are limited to {MAX_WORD_LEN} characters");
         }
@@ -136,5 +139,14 @@ mod tests {
         assert!(s.add_word("   ", WordSource::Manual).is_err());
         assert!(s.add_word(&"x".repeat(61), WordSource::Manual).is_err());
         assert!(s.add_word(&"x".repeat(60), WordSource::Manual).is_ok());
+    }
+
+    #[test]
+    fn words_with_control_characters_are_rejected() {
+        // A NUL inside a stored word would make every later dictation fail (CString conversion).
+        let s = Store::open_in_memory().unwrap();
+        assert!(s.add_word("Med\u{0}usa", WordSource::Manual).is_err());
+        assert!(s.add_word("Med\tusa", WordSource::Manual).is_err());
+        assert!(s.words().unwrap().is_empty());
     }
 }

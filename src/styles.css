@@ -298,9 +298,9 @@ input {
 /* App-level error banner */
 
 .app-error {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
   max-width: 640px;
   margin-bottom: 28px;
   padding: 12px 14px;
@@ -310,8 +310,19 @@ input {
   color: var(--text);
 }
 
+.app-error strong {
+  grid-column: 1;
+}
+
+.app-error .app-error-detail {
+  grid-column: 1;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .app-error button {
-  margin-left: auto;
+  grid-column: 2;
+  grid-row: 1;
   border: 0;
   background: transparent;
   color: var(--muted);

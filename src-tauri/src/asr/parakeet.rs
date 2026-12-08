@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Once;
 
 use anyhow::Context;
 use transcribe_cpp::{Model, RunOptions, Session};
@@ -15,6 +16,11 @@ pub struct ParakeetTranscriber {
 
 impl ParakeetTranscriber {
     pub fn load(model_dir: &Path, device: Device) -> anyhow::Result<Self> {
+        // The native library prints to stderr by default, including dictionary words it skips.
+        // Route it through the `log` crate instead, where the app filters it (target "transcribe_cpp").
+        static ROUTE_LOGS: Once = Once::new();
+        ROUTE_LOGS.call_once(transcribe_cpp::init_logging);
+
         let path = model_dir.join(MODEL_FILE);
         let model = Model::load(&path).with_context(|| format!("loading {}", path.display()))?;
         let session = model.session().context("creating transcription session")?;

@@ -37,6 +37,20 @@ CPU only, median of 10 runs after a warm-up.
 
 With the vocabulary, sample-en.wav is unchanged on both GGUF models (exact transcript).
 
+### Dictionary size (Q5_K_M, `bench_asr`, release, median of 10)
+
+| Dictionary | sample-en | names-en | names-en output |
+|---|---|---|---|
+| 0 words | 221 ms | 205 ms | "Tori", "Siobin" |
+| 500 words (496 generated + the 4 names) | 222 ms | 205 ms | all 4 names right; sample unchanged |
+
+### Known limitation: over-boosting similar words
+
+transcribe.cpp 0.6.0 doesn't expose a boost strength. A dictionary word that starts like a spoken
+word can bend it: with only "Udemy" in the dictionary, the fixture's "Utter" comes out "Udder"
+("Udon" does the same). Pinned by the `known_over_boost_similar_word_prefix_bends_a_spoken_word`
+test. Not yet seen with real voice; watch for it in M2a demos.
+
 ## Idle RAM in the app (`pnpm tauri dev`, 20 s after "ready", no dictation yet)
 
 | Date | Engine | Startup to ready | Working set | Private |

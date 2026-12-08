@@ -1,6 +1,7 @@
 pub mod asr;
 pub mod audio;
 pub mod commands;
+pub mod errors;
 pub mod foreground;
 pub mod hotkey;
 pub mod paste;
@@ -18,21 +19,23 @@ use audio::MicRecorder;
 use hotkey::{ChordOutput, HotkeyEvent};
 use paste::Target;
 use pipeline::{Dictation, MIN_PRESS};
+use errors::{AppErrors, ErrorKind};
 use store::{default_db_path, Store};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,transcribe_cpp=error")).init();
 
     tauri::Builder::default()
         .setup(|app| {
             let handle = app.handle().clone();
+            app.manage(AppErrors::default());
             let store = Arc::new(open_store(&handle));
             app.manage(store.clone());
             std::thread::Builder::new().name("utter-dictation".into()).spawn(move || {
                 if let Err(e) = dictation_loop(handle.clone(), store) {
                     log::error!("dictation unavailable: {e:#}");
-                    let _ = handle.emit("utter://error", format!("{e:#}"));
+                    handle.state::<AppErrors>().report(&handle, ErrorKind::Dictation, format!("{e:#}"));
                 }
             })?;
             Ok(())
@@ -40,7 +43,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::dictionary_list,
             commands::dictionary_add,
-            commands::dictionary_remove
+            commands::dictionary_remove,
+            commands::app_errors
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -52,7 +56,7 @@ fn open_store(app: &AppHandle) -> Store {
     let path = default_db_path();
     Store::open(&path).unwrap_or_else(|e| {
         log::error!("could not open {}: {e:#}; dictionary will not be saved this session", path.display());
-        let _ = app.emit("utter://error", format!("Could not open the dictionary database: {e:#}"));
+        app.state::<AppErrors>().report(app, ErrorKind::Storage, format!("{e:#}"));
         Store::open_in_memory().expect("in-memory SQLite")
     })
 }

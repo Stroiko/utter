@@ -50,3 +50,24 @@ fn default_model_dir_is_under_localappdata_utter() {
     assert!(dir.ends_with(Path::new("Utter").join("models").join("parakeet-tdt-0.6b-v2-gguf")), "{}", dir.display());
     assert!(dir.starts_with(std::env::var("LOCALAPPDATA").unwrap()), "{}", dir.display());
 }
+
+#[test]
+#[ignore = "needs downloaded model; run with --ignored"]
+fn mixed_case_and_digit_words_leave_plain_speech_alone() {
+    let samples = read_wav_16k_mono("tests/fixtures/sample-en.wav");
+    let vocab: Vec<String> = ["iPhone", "GPT4", "café☕"].map(String::from).to_vec();
+    let text = load().transcribe(&samples, &vocab).unwrap();
+    assert_eq!(text, "Utter turns my voice into text on Windows, and it runs completely offline.");
+}
+
+/// Known limitation of transcribe.cpp 0.6.0's boosting (no strength setting exposed): a dictionary
+/// word that shares its first piece with a spoken word can bend that word. "Udemy" turns the
+/// fixture's "Utter" into "Udder". This pins today's behaviour so an engine upgrade that fixes it
+/// shows up as a failing test (then flip the assertion).
+#[test]
+#[ignore = "needs downloaded model; run with --ignored"]
+fn known_over_boost_similar_word_prefix_bends_a_spoken_word() {
+    let samples = read_wav_16k_mono("tests/fixtures/sample-en.wav");
+    let text = load().transcribe(&samples, &["Udemy".to_string()]).unwrap();
+    assert!(text.starts_with("Udder"), "engine behaviour changed: {text}");
+}

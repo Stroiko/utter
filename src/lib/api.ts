@@ -16,7 +16,16 @@ export const dictionary = {
   remove: (word: string) => invoke<DictionaryWord[]>("dictionary_remove", { word }),
 };
 
-/** Startup and runtime problems the user needs to see (missing model, database, etc.). */
-export function onAppError(handler: (message: string) => void): Promise<UnlistenFn> {
-  return listen<string>("utter://error", (e) => handler(e.payload));
+export interface AppError {
+  /** dictation: can't dictate at all. storage: dictation works, the dictionary isn't saved. */
+  kind: "dictation" | "storage";
+  message: string;
+}
+
+/** Errors reported before the window was listening (startup). */
+export const appErrors = () => invoke<AppError[]>("app_errors");
+
+/** Errors reported while the window is open. */
+export function onAppError(handler: (error: AppError) => void): Promise<UnlistenFn> {
+  return listen<AppError>("utter://error", (e) => handler(e.payload));
 }
