@@ -5,6 +5,7 @@ use rusqlite::{params, OptionalExtension};
 use super::Store;
 
 const SAVE_AUDIO: &str = "save_audio";
+const LEARN_CORRECTIONS: &str = "learn_corrections";
 
 impl Store {
     fn setting(&self, key: &str) -> anyhow::Result<Option<String>> {
@@ -27,11 +28,30 @@ impl Store {
     pub fn set_save_audio(&self, on: bool) -> anyhow::Result<()> {
         self.set_setting(SAVE_AUDIO, if on { "1" } else { "0" })
     }
+
+    /// Watch pasted text for corrections? On unless the user turned it off.
+    pub fn learn_corrections(&self) -> anyhow::Result<bool> {
+        Ok(self.setting(LEARN_CORRECTIONS)?.as_deref() != Some("0"))
+    }
+
+    pub fn set_learn_corrections(&self, on: bool) -> anyhow::Result<()> {
+        self.set_setting(LEARN_CORRECTIONS, if on { "1" } else { "0" })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::store::Store;
+
+    #[test]
+    fn learn_corrections_defaults_on_and_roundtrips() {
+        let s = Store::open_in_memory().unwrap();
+        assert!(s.learn_corrections().unwrap());
+        s.set_learn_corrections(false).unwrap();
+        assert!(!s.learn_corrections().unwrap());
+        s.set_learn_corrections(true).unwrap();
+        assert!(s.learn_corrections().unwrap());
+    }
 
     #[test]
     fn save_audio_defaults_off_and_roundtrips() {

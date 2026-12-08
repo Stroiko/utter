@@ -44,6 +44,8 @@ pub struct DictationResult {
     pub pasted: bool,
     /// Foreground process at key-down, e.g. "slack.exe".
     pub app: Option<String>,
+    /// The window the text was pasted into (an HWND as an integer).
+    pub window: isize,
     /// The recording, 16 kHz mono (saved to history only when the user turned audio saving on).
     pub samples: Vec<f32>,
 }
@@ -164,6 +166,7 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             total_ms: released.elapsed().as_millis() as u64,
             pasted: outcome == PasteOutcome::Pasted,
             app: target.process_name.clone(),
+            window: target.window,
             samples,
         })
     }

@@ -5,7 +5,9 @@ mod diff;
 mod session;
 mod span;
 pub mod uia;
+pub mod watcher;
 
 pub use diff::{find_correction, Correction};
 pub use session::{Field, Session, Step, POLL_EVERY, WATCH_FOR};
 pub use span::{anchor, locate, Anchors};
+pub use watcher::{Declined, Suggestion, WatchRequest, Watcher};

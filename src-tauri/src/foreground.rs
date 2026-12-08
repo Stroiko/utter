@@ -12,6 +12,17 @@ pub fn foreground_process_name() -> Option<String> {
     process_name_of(unsafe { GetForegroundWindow() }.0 as isize)
 }
 
+/// Id of the process that owns window `hwnd` (an HWND as an integer).
+pub fn process_id_of(hwnd: isize) -> Option<u32> {
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    if hwnd.is_invalid() {
+        return None;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    (pid != 0).then_some(pid)
+}
+
 /// File name of the process that owns window `hwnd` (an HWND as an integer).
 pub fn process_name_of(hwnd: isize) -> Option<String> {
     unsafe {
