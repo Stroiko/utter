@@ -46,13 +46,20 @@ impl LevelMeter {
 
 /// Maps a chunk of samples to 0..1 on a -60..0 dBFS scale (speech sits around 0.4–0.8).
 pub fn meter_level(samples: &[f32]) -> f32 {
-    if samples.is_empty() {
+    meter_level_of(samples.iter().copied())
+}
+
+/// Same, over samples as they arrive (no allocation, for the audio callback).
+fn meter_level_of(samples: impl Iterator<Item = f32>) -> f32 {
+    let (mut sum, mut n) = (0.0f32, 0usize);
+    for s in samples {
+        sum += s * s;
+        n += 1;
+    }
+    if n == 0 || sum <= 0.0 {
         return 0.0;
     }
-    let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
-    if rms <= 0.0 {
-        return 0.0;
-    }
+    let rms = (sum / n as f32).sqrt();
     ((20.0 * rms.log10() + 60.0) / 60.0).clamp(0.0, 1.0)
 }
 
@@ -77,12 +84,6 @@ pub fn input_devices() -> (Vec<MicInfo>, Option<MicInfo>) {
     let host = cpal::default_host();
     let mics = host.input_devices().map(|ds| ds.filter_map(|d| mic_info(&d)).collect()).unwrap_or_default();
     (mics, host.default_input_device().and_then(|d| mic_info(&d)))
-}
-
-/// Index of the device to open: the one with ID `wanted` if present, else `None` (use the default).
-pub fn choose_device(ids: &[String], wanted: Option<&str>) -> Option<usize> {
-    let wanted = wanted?;
-    ids.iter().position(|n| n == wanted)
 }
 
 struct Session {
@@ -226,10 +227,9 @@ where
         config,
         move |data: &[T], _: &_| {
             sink.first.get_or_init(Instant::now);
-            let chunk: Vec<f32> = data.iter().map(|s| s.to_sample::<f32>()).collect();
-            sink.level.set(meter_level(&chunk));
+            sink.level.set(meter_level_of(data.iter().map(|s| s.to_sample::<f32>())));
             if let Ok(mut b) = sink.buffer.lock() {
-                b.extend_from_slice(&chunk);
+                b.extend(data.iter().map(|s| s.to_sample::<f32>()));
             }
         },
         |err| log::warn!("mic stream error: {err}"),
@@ -240,14 +240,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn choose_device_finds_the_chosen_mic_or_falls_back() {
-        let ids = vec!["wasapi:{0.0.1.00000000}.{razer}".to_string(), "wasapi:{0.0.1.00000000}.{shure}".to_string()];
-        assert_eq!(choose_device(&ids, Some("wasapi:{0.0.1.00000000}.{shure}")), Some(1));
-        assert_eq!(choose_device(&ids, Some("wasapi:{0.0.1.00000000}.{unplugged}")), None, "missing: Windows default");
-        assert_eq!(choose_device(&ids, None), None);
-    }
 
     #[test]
     fn meter_level_maps_loudness_to_0_1() {
