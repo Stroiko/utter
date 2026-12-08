@@ -18,6 +18,9 @@
 | How does the list grow without effort? | **Learn from corrections** and **add from history**, both approved |
 | How do corrections get noticed? | **Watch the edit:** after a paste, read that text field through UI Automation, locally, for a short window only |
 | Train the model on the user's voice? | No. Biasing only: same model file, instant, reversible |
+| Save audio of each dictation? | Yes, as an **opt-in setting, off by default** for users (Kevin turns it on for himself). Local only, **auto-deleted after 7 days** |
+| What is saved audio for? | (1) **Retry** a past dictation with the current dictionary; (2) **verify before suggesting**: re-run the clip with the candidate word and suggest it only if that fixes it; (3) a **real-voice test set** |
+| Test set from Kevin's recordings? | **Only clips Kevin marks** "Use for testing" in History. Local benchmark runs only; never committed, logged or shown on camera |
 
 ## Global Constraints
 
@@ -42,7 +45,7 @@ Everything in the M1 plan's Global Constraints still applies. In addition:
 | # | Milestone | Demo at the end | 🎥 Moment |
 |---|---|---|---|
 | **M2a** | **Word boosting + Dictionary page** | Say "Medusa" and get "reducibility"; add "Medusa" in the Dictionary page; say it again and get "Medusa" | The fix happening live |
-| M2b | **History + Home + add from history** | Home lists today's dictations with stats. Click a misheard word, type the right one, and it's added to the dictionary | The UI reveal |
+| M2b | **History + Home + add from history + saved audio** | Home lists today's dictations with stats. Click a misheard word, type the right one, and it's added to the dictionary. With audio saving on: Retry re-transcribes a clip with the current dictionary, and "Use for testing" marks clips for the real-voice benchmark (`bench_real` example: re-transcribe marked clips, compare to corrected text, report word accuracy) | The UI reveal; a Retry fixing a word |
 | M2c | **Learn from corrections** | Dictate into Slack or a browser, retype one word, and a small prompt asks "Add 'Medusa'?" | "It learned my word" |
 | M3 | Mini bar, Esc to cancel, hands-free toggle, **custom hotkey** (so Utter and Wispr Flow can run side by side) | The pill with level bars | — |
 
