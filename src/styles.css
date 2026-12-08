@@ -1,0 +1,11 @@
+:root {
+  --bg: #0f1115;
+  --fg: #e8e9ec;
+  --muted: #8b8f98;
+  color-scheme: dark;
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+}
+html, body { margin: 0; background: var(--bg); color: var(--fg); }
+.shell { display: grid; place-content: center; min-height: 100vh; text-align: center; }
+.shell h1 { margin: 0; font-size: 40px; letter-spacing: -0.02em; }
+.shell p { color: var(--muted); }
