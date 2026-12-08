@@ -25,7 +25,18 @@ Takeaways:
 
 ## End-to-end (key release → text pasted)
 
-Not measured yet (M1 Task 6).
+`pnpm tauri dev` (dependencies built with opt-level 3), CPU, Kevin's real mic, pasting into Notepad.
+"Release → done" includes the 250 ms clipboard-restore wait that runs after the paste is sent,
+so text appears on screen about 250 ms earlier than that column.
+
+| Date | Audio | ASR | Release → done | Text on screen (≈) |
+|---|---|---|---|---|
+| 2026-12-07 | 1.7 s | 74 ms | 437 ms | ~190 ms |
+| 2026-12-07 | 3.9 s | 126 ms | 532 ms | ~280 ms |
+| 2026-12-07 | 5.5 s | 187 ms | 666 ms | ~420 ms |
+
+Accuracy note (first real test): everyday words came out right. A project name ("Medusa") was
+misheard as "reducibility", which is the expected weakness on names and jargon (see Dictionary, M5).
 
 ## Paste matrix
 
