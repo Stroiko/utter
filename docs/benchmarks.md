@@ -76,6 +76,10 @@ so text appears on screen about 250 ms earlier than that column.
 Accuracy note (first real test): everyday words came out right. A project name ("Medusa") was
 misheard as "reducibility", which is the expected weakness on names and jargon (see Dictionary, M5).
 
+Second real test (2026-12-08, transcribe.cpp Q5_K_M, **empty dictionary**): Kevin said "Medusa" and it
+came out "Medusa". So the miss is not reliable on this engine. The M2a before/after demo needs a word
+that this engine gets wrong repeatedly with an empty dictionary (check 3 tries before filming).
+
 ## Paste matrix
 
 Not tested yet (M1 Task 6).
