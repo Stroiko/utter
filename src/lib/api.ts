@@ -83,3 +83,26 @@ export const settings = {
   /** Turning it off deletes saved clips that aren't marked for testing. */
   setSaveAudio: (on: boolean) => invoke<Settings>("settings_set_save_audio", { on }),
 };
+
+/** A word the user fixed after a paste, checked against the audio. */
+export interface Suggestion {
+  id: number;
+  dictation_id: number;
+  from: string;
+  to: string;
+}
+
+export const suggestions = {
+  current: () => invoke<Suggestion | null>("suggestion_current"),
+  accept: (id: number) => invoke<void>("suggestion_accept", { id }),
+  dismiss: (id: number) => invoke<void>("suggestion_dismiss", { id }),
+};
+
+export function onSuggestion(handler: (s: Suggestion) => void): Promise<UnlistenFn> {
+  return listen<Suggestion>("utter://suggestion", (e) => handler(e.payload));
+}
+
+/** A word was added to the dictionary from outside the Dictionary page (the prompt). */
+export function onDictionaryChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen("utter://dictionary-changed", () => handler());
+}

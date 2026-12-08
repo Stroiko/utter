@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 use serde::Serialize;
 
 use crate::audio::wav;
+use crate::corrections::{suggest, Suggestion, Suggestions};
 use crate::engine::Engine;
 use crate::errors::{AppError, AppErrors};
 use crate::history::{self, Stats};
@@ -118,4 +119,29 @@ pub fn settings_set_save_audio(db: Db, on: bool) -> Result<Settings, String> {
         log::info!("settings: audio saving off; deleted {n} clip(s)");
     }
     settings_get(db)
+}
+
+/// The suggestion on show (the prompt window asks when it loads, in case it missed the event).
+#[tauri::command]
+pub fn suggestion_current(suggestions: State<Suggestions>) -> Option<Suggestion> {
+    suggestions.showing()
+}
+
+/// "Add": the word goes into the dictionary and the dictation's text gets the fix.
+#[tauri::command]
+pub fn suggestion_accept(app: AppHandle, db: Db, suggestions: State<Suggestions>, id: u64) -> Result<(), String> {
+    suggest::hide(&app);
+    suggestions.accept(&db, id).map_err(err)?;
+    log::info!("corrections: suggestion #{id} added to the dictionary");
+    let _ = app.emit("utter://dictionary-changed", ());
+    Ok(())
+}
+
+/// "Not now": the word isn't offered again this session.
+#[tauri::command]
+pub fn suggestion_dismiss(app: AppHandle, suggestions: State<Suggestions>, id: u64) {
+    suggest::hide(&app);
+    if suggestions.dismiss(id).is_some() {
+        log::info!("corrections: suggestion #{id} declined");
+    }
 }

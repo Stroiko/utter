@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { dictionary, type DictionaryWord, type WordSource } from "../lib/api";
+import { dictionary, onDictionaryChanged, type DictionaryWord, type WordSource } from "../lib/api";
 
 const SOURCE_LABEL: Record<WordSource, string> = {
   manual: "Added by you",
@@ -14,7 +14,12 @@ export function Dictionary() {
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    dictionary.list().then(setWords).catch((e) => setError(String(e)));
+    const load = () => dictionary.list().then(setWords).catch((e) => setError(String(e)));
+    load();
+    const off = onDictionaryChanged(load);
+    return () => {
+      off.then((f) => f());
+    };
   }, []);
 
   async function add(e: FormEvent) {

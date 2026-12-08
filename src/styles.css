@@ -788,3 +788,69 @@ input {
     transition: none !important;
   }
 }
+
+/* Suggestion prompt (its own small window) */
+
+html:has(.suggest-body),
+body.suggest-body,
+body.suggest-body #root {
+  height: 100%;
+  overflow: hidden;
+}
+
+.suggest {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 100%;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--honey);
+}
+
+.suggest-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.suggest-text p {
+  margin: 0;
+}
+
+.suggest-title strong {
+  color: var(--honey);
+}
+
+.suggest-detail {
+  color: var(--muted);
+  font-size: var(--step--1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.suggest-actions {
+  display: grid;
+  gap: 6px;
+}
+
+.suggest-actions button {
+  border-radius: 6px;
+  padding: 3px 14px;
+  font-size: var(--step--1);
+  cursor: pointer;
+}
+
+.suggest-add {
+  border: 1px solid var(--honey);
+  background: var(--honey);
+  color: var(--honey-ink);
+  font-weight: 600;
+}
+
+.suggest-dismiss {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+}

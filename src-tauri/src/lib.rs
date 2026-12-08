@@ -24,7 +24,7 @@ use audio::MicRecorder;
 use hotkey::{ChordOutput, HotkeyEvent};
 use paste::Target;
 use pipeline::{Dictation, DictationResult, MIN_PRESS};
-use corrections::{Declined, WatchRequest, Watcher};
+use corrections::{Declined, Suggestions, WatchRequest, Watcher};
 use engine::{Engine, Work, MAX_RETRY_SAMPLES};
 use errors::{AppErrors, ErrorKind};
 use store::{audio_dir, default_db_path, HistoryEntry, Store};
@@ -43,7 +43,10 @@ pub fn run() {
             let engine = Engine::new(work_tx.clone());
             app.manage(engine.clone());
             let declined = Declined::default();
-            let watcher = Watcher::spawn(engine, store.clone(), declined, Box::new(|s| log::info!("corrections: suggestion #{} ready", s.id)))?;
+            app.manage(Suggestions::new(declined.clone()));
+            corrections::suggest::create_window(&handle)?;
+            let prompt = handle.clone();
+            let watcher = Watcher::spawn(engine, store.clone(), declined, Box::new(move |s| corrections::suggest::offer(&prompt, s)))?;
             std::thread::Builder::new().name("utter-dictation".into()).spawn(move || {
                 if let Err(e) = dictation_loop(handle.clone(), store, watcher, work_tx, work_rx) {
                     log::error!("dictation unavailable: {e:#}");
@@ -65,7 +68,10 @@ pub fn run() {
             commands::history_set_testing,
             commands::history_retry,
             commands::settings_get,
-            commands::settings_set_save_audio
+            commands::settings_set_save_audio,
+            commands::suggestion_current,
+            commands::suggestion_accept,
+            commands::suggestion_dismiss
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
