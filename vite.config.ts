@@ -8,6 +8,13 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig(() => ({
   plugins: [react()],
 
+  // Three pages: the main window, the suggestion prompt and the listening pill.
+  build: {
+    rollupOptions: {
+      input: { main: "index.html", suggest: "suggest.html", indicator: "indicator.html" },
+    },
+  },
+
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
   // 1. prevent Vite from obscuring rust errors

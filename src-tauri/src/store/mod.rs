@@ -4,7 +4,7 @@ mod dictionary;
 mod history;
 mod settings;
 
-pub use dictionary::{DictionaryWord, WordSource};
+pub use dictionary::{DictionaryWord, WordSource, MAX_WORD_LEN};
 pub use history::{HistoryEntry, NewDictation};
 
 use std::ffi::OsString;

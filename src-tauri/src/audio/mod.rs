@@ -8,9 +8,11 @@ pub mod wav;
 
 pub use resample::to_mono_16k;
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use anyhow::{anyhow, Context};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -23,29 +25,109 @@ pub trait Recorder: Send {
     fn cancel(&mut self);
 }
 
+/// Which microphone to open: a Windows device name, or `None` for the Windows default. Asked on
+/// every press, so a change in Settings applies to the next dictation.
+pub type MicChoice = Box<dyn Fn() -> Option<String> + Send>;
+
+/// How loud the mic is right now, 0.0 (silence) to 1.0, for the on-screen indicator. Shared with
+/// the indicator ticker; only a number, never audio.
+#[derive(Clone, Default)]
+pub struct LevelMeter(Arc<AtomicU32>);
+
+impl LevelMeter {
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+
+    fn set(&self, v: f32) {
+        self.0.store(v.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// Maps a chunk of samples to 0..1 on a -60..0 dBFS scale (speech sits around 0.4–0.8).
+pub fn meter_level(samples: &[f32]) -> f32 {
+    meter_level_of(samples.iter().copied())
+}
+
+/// Same, over samples as they arrive (no allocation, for the audio callback).
+fn meter_level_of(samples: impl Iterator<Item = f32>) -> f32 {
+    let (mut sum, mut n) = (0.0f32, 0usize);
+    for s in samples {
+        sum += s * s;
+        n += 1;
+    }
+    if n == 0 || sum <= 0.0 {
+        return 0.0;
+    }
+    let rms = (sum / n as f32).sqrt();
+    ((20.0 * rms.log10() + 60.0) / 60.0).clamp(0.0, 1.0)
+}
+
+/// A microphone as Settings shows it. `id` is Windows' endpoint ID (stable across USB ports and
+/// renames); `name` is only for display.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MicInfo {
+    pub id: String,
+    pub name: String,
+}
+
+/// Reads a device's ID and name without panicking (cpal's `Display` panics if the device vanishes
+/// mid-read).
+fn mic_info(d: &cpal::Device) -> Option<MicInfo> {
+    let id = d.id().ok()?.to_string();
+    let name = d.description().ok().map(|x| x.name().to_owned()).unwrap_or_else(|| "Unnamed microphone".into());
+    Some(MicInfo { id, name })
+}
+
+/// The microphones Windows knows about, and the default one.
+pub fn input_devices() -> (Vec<MicInfo>, Option<MicInfo>) {
+    let host = cpal::default_host();
+    let mics = host.input_devices().map(|ds| ds.filter_map(|d| mic_info(&d)).collect()).unwrap_or_default();
+    (mics, host.default_input_device().and_then(|d| mic_info(&d)))
+}
+
 struct Session {
     stop_tx: mpsc::Sender<()>,
     thread: JoinHandle<()>,
     buffer: Arc<Mutex<Vec<f32>>>,
+    /// When `start` was called, and when the first audio arrived (timing log only).
+    started: Instant,
+    first_audio: Arc<OnceLock<Instant>>,
     channels: u16,
     sample_rate: u32,
 }
 
-/// Records from the default Windows input device via cpal (WASAPI).
+/// Records from the chosen (or default) Windows input device via cpal (WASAPI).
 pub struct MicRecorder {
     session: Option<Session>,
+    choice: MicChoice,
+    level: LevelMeter,
 }
 
 impl MicRecorder {
-    /// The device is looked up on every , so a mic plugged in later just works.
+    /// The device is looked up on every press, so a mic plugged in later just works.
+    pub fn new(choice: MicChoice) -> Self {
+        Self { session: None, choice, level: LevelMeter::default() }
+    }
+
     pub fn new_default() -> Self {
-        Self { session: None }
+        Self::new(Box::new(|| None))
+    }
+
+    /// The live level, for the indicator.
+    pub fn meter(&self) -> LevelMeter {
+        self.level.clone()
     }
 
     fn end_session(&mut self) -> Option<(Vec<f32>, u16, u32)> {
         let s = self.session.take()?;
+        match s.first_audio.get() {
+            Some(t) => log::info!("mic: first audio {} ms after start", t.duration_since(s.started).as_millis()),
+            None => log::info!("mic: no audio arrived"),
+        }
         let _ = s.stop_tx.send(());
         let _ = s.thread.join();
+        self.level.set(0.0);
         let samples = std::mem::take(&mut *s.buffer.lock().unwrap());
         Some((samples, s.channels, s.sample_rate))
     }
@@ -54,16 +136,22 @@ impl MicRecorder {
 impl Recorder for MicRecorder {
     fn start(&mut self) -> anyhow::Result<()> {
         self.cancel();
+        let started = Instant::now();
+        let first_audio = Arc::new(OnceLock::new());
+        let first = first_audio.clone();
         let buffer = Arc::new(Mutex::new(Vec::<f32>::with_capacity(48_000 * 30)));
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let (ready_tx, ready_rx) = mpsc::channel::<anyhow::Result<(u16, u32)>>();
+        let wanted = (self.choice)();
+        let level = self.level.clone();
+        level.set(0.0);
 
         // cpal streams aren't Send on every backend, so the stream lives on its own thread.
         let buf = buffer.clone();
         let thread = std::thread::Builder::new()
             .name("utter-mic".into())
             .spawn(move || {
-                let stream = match open_stream(buf) {
+                let stream = match open_stream(wanted.as_deref(), Sink { buffer: buf, first, level }) {
                     Ok((stream, channels, rate)) => {
                         let _ = ready_tx.send(Ok((channels, rate)));
                         stream
@@ -78,7 +166,8 @@ impl Recorder for MicRecorder {
             })?;
 
         let (channels, sample_rate) = ready_rx.recv().context("mic thread died")??;
-        self.session = Some(Session { stop_tx, thread, buffer, channels, sample_rate });
+        log::info!("mic: opened in {} ms", started.elapsed().as_millis());
+        self.session = Some(Session { stop_tx, thread, buffer, started, first_audio, channels, sample_rate });
         Ok(())
     }
 
@@ -92,25 +181,44 @@ impl Recorder for MicRecorder {
     }
 }
 
-fn open_stream(buffer: Arc<Mutex<Vec<f32>>>) -> anyhow::Result<(cpal::Stream, u16, u32)> {
-    let device = cpal::default_host()
-        .default_input_device()
-        .ok_or_else(|| anyhow!("no microphone found"))?;
+/// Where the audio callback puts things.
+#[derive(Clone)]
+struct Sink {
+    buffer: Arc<Mutex<Vec<f32>>>,
+    first: Arc<OnceLock<Instant>>,
+    level: LevelMeter,
+}
+
+/// The chosen device by ID (IDs are cheap to read, so this doesn't slow the mic start), else the
+/// Windows default.
+fn open_device(wanted: Option<&str>) -> anyhow::Result<cpal::Device> {
+    let host = cpal::default_host();
+    if let Some(wanted) = wanted {
+        match wanted.parse::<cpal::DeviceId>().ok().and_then(|id| host.device_by_id(&id)) {
+            Some(device) => return Ok(device),
+            None => log::warn!("mic: the chosen microphone isn't connected; using the Windows default"),
+        }
+    }
+    host.default_input_device().ok_or_else(|| anyhow!("no microphone found"))
+}
+
+fn open_stream(wanted: Option<&str>, sink: Sink) -> anyhow::Result<(cpal::Stream, u16, u32)> {
+    let device = open_device(wanted)?;
     let config = device.default_input_config().context("reading mic config")?;
     let channels = config.channels();
     let rate = config.sample_rate() as u32;
     let stream = match config.sample_format() {
-        SampleFormat::F32 => build::<f32>(&device, config.into(), buffer)?,
-        SampleFormat::I16 => build::<i16>(&device, config.into(), buffer)?,
-        SampleFormat::I32 => build::<i32>(&device, config.into(), buffer)?,
-        SampleFormat::U16 => build::<u16>(&device, config.into(), buffer)?,
+        SampleFormat::F32 => build::<f32>(&device, config.into(), sink)?,
+        SampleFormat::I16 => build::<i16>(&device, config.into(), sink)?,
+        SampleFormat::I32 => build::<i32>(&device, config.into(), sink)?,
+        SampleFormat::U16 => build::<u16>(&device, config.into(), sink)?,
         other => return Err(anyhow!("unsupported mic sample format {other}")),
     };
     stream.play().context("starting mic stream")?;
     Ok((stream, channels, rate))
 }
 
-fn build<T>(device: &cpal::Device, config: cpal::StreamConfig, buffer: Arc<Mutex<Vec<f32>>>) -> anyhow::Result<cpal::Stream>
+fn build<T>(device: &cpal::Device, config: cpal::StreamConfig, sink: Sink) -> anyhow::Result<cpal::Stream>
 where
     T: SizedSample,
     f32: FromSample<T>,
@@ -118,11 +226,36 @@ where
     Ok(device.build_input_stream(
         config,
         move |data: &[T], _: &_| {
-            if let Ok(mut b) = buffer.lock() {
+            sink.first.get_or_init(Instant::now);
+            sink.level.set(meter_level_of(data.iter().map(|s| s.to_sample::<f32>())));
+            if let Ok(mut b) = sink.buffer.lock() {
                 b.extend(data.iter().map(|s| s.to_sample::<f32>()));
             }
         },
         |err| log::warn!("mic stream error: {err}"),
         None,
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meter_level_maps_loudness_to_0_1() {
+        assert_eq!(meter_level(&[]), 0.0);
+        assert_eq!(meter_level(&[0.0; 64]), 0.0);
+        assert!((meter_level(&[1.0, -1.0]) - 1.0).abs() < 1e-6, "full scale");
+        let speech = meter_level(&[0.05, -0.05]); // about -26 dBFS
+        assert!(speech > 0.5 && speech < 0.6, "{speech}");
+        assert_eq!(meter_level(&[0.0001; 8]), 0.0, "below -60 dBFS is silence");
+    }
+
+    #[test]
+    fn level_meter_shares_its_value() {
+        let m = LevelMeter::default();
+        let other = m.clone();
+        m.set(0.42);
+        assert_eq!(other.get(), 0.42);
+    }
 }

@@ -1,11 +1,13 @@
 pub mod asr;
 pub mod audio;
 pub mod commands;
+pub mod corrections;
 pub mod engine;
 pub mod errors;
 pub mod eval;
 pub mod foreground;
 pub mod history;
+pub mod indicator;
 pub mod hotkey;
 pub mod paste;
 pub mod pipeline;
@@ -23,9 +25,10 @@ use audio::MicRecorder;
 use hotkey::{ChordOutput, HotkeyEvent};
 use paste::Target;
 use pipeline::{Dictation, DictationResult, MIN_PRESS};
+use corrections::{Declined, Suggestions, WatchRequest, Watcher, MAX_CHECK_SAMPLES};
 use engine::{Engine, Work};
 use errors::{AppErrors, ErrorKind};
-use store::{audio_dir, default_db_path, Store};
+use store::{audio_dir, default_db_path, HistoryEntry, Store};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -38,14 +41,27 @@ pub fn run() {
             let store = Arc::new(open_store(&handle));
             app.manage(store.clone());
             let (work_tx, work_rx) = mpsc::channel::<Work>();
-            app.manage(Engine::new(work_tx.clone()));
+            let engine = Engine::new(work_tx.clone());
+            app.manage(engine.clone());
+            let declined = Declined::default();
+            app.manage(Suggestions::new(declined.clone()));
+            corrections::suggest::create_window(&handle)?;
+            indicator::create_window(&handle)?;
+            let prompt = handle.clone();
+            let watcher = Watcher::spawn(engine, store.clone(), declined, Box::new(move |s| corrections::suggest::offer(&prompt, s)))?;
             std::thread::Builder::new().name("utter-dictation".into()).spawn(move || {
-                if let Err(e) = dictation_loop(handle.clone(), store, work_tx, work_rx) {
+                if let Err(e) = dictation_loop(handle.clone(), store, watcher, work_tx, work_rx) {
                     log::error!("dictation unavailable: {e:#}");
                     handle.state::<AppErrors>().report(&handle, ErrorKind::Dictation, format!("{e:#}"));
                 }
             })?;
             Ok(())
+        })
+        // The prompt and indicator windows stay alive (hidden), so closing the main window must quit Utter.
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                window.app_handle().exit(0);
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::dictionary_list,
@@ -60,7 +76,14 @@ pub fn run() {
             commands::history_set_testing,
             commands::history_retry,
             commands::settings_get,
-            commands::settings_set_save_audio
+            commands::settings_set_save_audio,
+            commands::settings_set_learn_corrections,
+            commands::settings_set_mic,
+            commands::settings_set_show_indicator,
+            commands::mic_list,
+            commands::suggestion_current,
+            commands::suggestion_accept,
+            commands::suggestion_dismiss
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -79,13 +102,17 @@ fn open_store(app: &AppHandle) -> Store {
 
 /// Owns the warm model and runs one dictation at a time, in the order hotkey events arrive.
 /// The keyboard hook is only installed once everything it drives is ready.
-fn dictation_loop(app: AppHandle, store: Arc<Store>, work_tx: Sender<Work>, work: Receiver<Work>) -> anyhow::Result<()> {
+fn dictation_loop(app: AppHandle, store: Arc<Store>, watcher: Watcher, work_tx: Sender<Work>, work: Receiver<Work>) -> anyhow::Result<()> {
     let t0 = Instant::now();
     let transcriber = ParakeetTranscriber::load(&default_model_dir(), Device::Cpu)?;
-    let mut dictation = Dictation::new(MicRecorder::new_default(), transcriber, paste::system_paster()?, MIN_PRESS);
+    let mic_store = store.clone();
+    let recorder = MicRecorder::new(Box::new(move || mic_store.mic_device().unwrap_or(None)));
+    let indicator = indicator::Indicator::spawn(app.clone(), store.clone(), recorder.meter())?;
+    let mut dictation = Dictation::new(recorder, transcriber, paste::system_paster()?, MIN_PRESS);
     let events = app.clone();
     dictation.set_state_listener(Box::new(move |state| {
         let _ = events.emit("utter://state", state);
+        indicator.on_state(state);
     }));
     let vocab_store = store.clone();
     dictation.set_vocabulary_source(Box::new(move || dictionary_words(&vocab_store)));
@@ -121,9 +148,15 @@ fn dictation_loop(app: AppHandle, store: Arc<Store>, work_tx: Sender<Work>, work
         };
         let event = match item {
             Work::Hotkey(event) => event,
-            Work::Retranscribe { samples, reply } => {
+            Work::Retranscribe { samples, extra_vocabulary, reply } => {
                 let started = Instant::now();
-                let result = dictation.retranscribe(&samples, &dictionary_words(&store));
+                let mut vocabulary = dictionary_words(&store);
+                for w in extra_vocabulary {
+                    if !vocabulary.iter().any(|v| v.eq_ignore_ascii_case(&w)) {
+                        vocabulary.push(w);
+                    }
+                }
+                let result = dictation.retranscribe(&samples, &vocabulary);
                 log::info!("retry: {} ms of audio in {} ms ({})", samples.len() as u64 * 1000 / 16_000, started.elapsed().as_millis(), if result.is_ok() { "ok" } else { "refused or failed" });
                 let _ = reply.send(result);
                 continue;
@@ -146,7 +179,8 @@ fn dictation_loop(app: AppHandle, store: Arc<Store>, work_tx: Sender<Work>, work
                         r.total_ms,
                         if r.pasted { "pasted" } else { "left on clipboard" }
                     );
-                    record_history(&app, &store, &audio_dir, &r);
+                    let entry = record_history(&app, &store, &audio_dir, &r);
+                    watch_for_corrections(&watcher, entry.as_ref(), r);
                 }
             }
             ChordOutput::InjectMaskKey => {}
@@ -171,18 +205,30 @@ fn dictionary_words(store: &Store) -> Vec<String> {
 }
 
 /// Adds a finished dictation to history (after the paste, so it never delays it) and tells the UI.
-fn record_history(app: &AppHandle, store: &Store, audio_dir: &Path, r: &DictationResult) {
+fn record_history(app: &AppHandle, store: &Store, audio_dir: &Path, r: &DictationResult) -> Option<HistoryEntry> {
     let finished = history::Finished { text: &r.text, app: r.app.as_deref(), audio_ms: r.audio_ms, asr_ms: r.asr_ms, pasted: r.pasted, samples: &r.samples };
     match history::record(store, audio_dir, &finished, unix_now()) {
         Ok(entry) => {
             log::info!("history: recorded #{} ({} words, audio saved: {})", entry.id, entry.words, if entry.has_audio { "yes" } else { "no" });
             let _ = app.emit("utter://dictation", &entry);
+            Some(entry)
         }
         Err(e) => {
             log::error!("history: could not record dictation: {e:#}");
             app.state::<AppErrors>().report(app, ErrorKind::Storage, format!("{e:#}"));
+            None
         }
     }
+}
+
+/// Watches the text just pasted for a word the user fixes. Only for real pastes (not text left on
+/// the clipboard) of dictations short enough to re-check quickly.
+fn watch_for_corrections(watcher: &Watcher, entry: Option<&HistoryEntry>, r: DictationResult) {
+    let (Some(entry), Some(target_pid)) = (entry, foreground::process_id_of(r.window)) else { return };
+    if !r.pasted || r.samples.len() > MAX_CHECK_SAMPLES {
+        return;
+    }
+    watcher.watch(WatchRequest { dictation_id: entry.id, pasted: r.text, target_pid, samples: Arc::new(r.samples) });
 }
 
 fn purge(app: &AppHandle, store: &Store, audio_dir: &Path) {

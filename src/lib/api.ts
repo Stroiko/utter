@@ -76,10 +76,71 @@ export function onDictation(handler: (entry: HistoryEntry) => void): Promise<Unl
 
 export interface Settings {
   save_audio: boolean;
+  /** Watch pasted text for a retyped word and offer to add it. On by default. */
+  learn_corrections: boolean;
+  /** null: the Windows default microphone. An endpoint ID. */
+  mic_device: string | null;
+  /** The picked mic's name, shown while it's unplugged */
+  mic_device_name: string | null;
+  /** Show the small "listening" pill while dictating. On by default. */
+  show_indicator: boolean;
 }
 
 export const settings = {
   get: () => invoke<Settings>("settings_get"),
   /** Turning it off deletes saved clips that aren't marked for testing. */
   setSaveAudio: (on: boolean) => invoke<Settings>("settings_set_save_audio", { on }),
+  setLearnCorrections: (on: boolean) => invoke<Settings>("settings_set_learn_corrections", { on }),
+  setMic: (mic: MicInfo | null) => invoke<Settings>("settings_set_mic", { id: mic?.id ?? null, name: mic?.name ?? null }),
+  setShowIndicator: (on: boolean) => invoke<Settings>("settings_set_show_indicator", { on }),
+};
+
+/** A word the user fixed after a paste, checked against the audio. */
+export interface Suggestion {
+  id: number;
+  dictation_id: number;
+  from: string;
+  to: string;
+}
+
+export const suggestions = {
+  current: () => invoke<Suggestion | null>("suggestion_current"),
+  accept: (id: number) => invoke<void>("suggestion_accept", { id }),
+  dismiss: (id: number) => invoke<void>("suggestion_dismiss", { id }),
+};
+
+export function onSuggestion(handler: (s: Suggestion) => void): Promise<UnlistenFn> {
+  return listen<Suggestion>("utter://suggestion", (e) => handler(e.payload));
+}
+
+/** A word was added to the dictionary from outside the Dictionary page (the prompt). */
+export function onDictionaryChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen("utter://dictionary-changed", () => handler());
+}
+
+/** What the "listening" pill shows. */
+export type IndicatorMode = "listening" | "working";
+
+export function onIndicatorMode(handler: (mode: IndicatorMode) => void): Promise<UnlistenFn> {
+  return listen<IndicatorMode>("utter://indicator", (e) => handler(e.payload));
+}
+
+/** Mic loudness 0..1, about 20 times a second while recording. */
+export function onMicLevel(handler: (level: number) => void): Promise<UnlistenFn> {
+  return listen<number>("utter://level", (e) => handler(e.payload));
+}
+
+export interface MicInfo {
+  /** Windows endpoint ID: stable when the mic moves to another USB port */
+  id: string;
+  name: string;
+}
+
+export interface Mics {
+  devices: MicInfo[];
+  default: MicInfo | null;
+}
+
+export const mics = {
+  list: () => invoke<Mics>("mic_list"),
 };

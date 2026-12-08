@@ -19,6 +19,33 @@ pub fn fix_word(store: &Store, id: i64, index: usize, replacement: &str) -> anyh
     entry(store, id)
 }
 
+/// Applies a fix the user made in another app ("reducibility" → "Medusa") to the dictation's
+/// current text: the first run of words matching `from` becomes `to`, keeping the punctuation
+/// around it. Text that no longer contains `from` is left as it is.
+pub fn apply_correction(store: &Store, id: i64, from: &str, to: &str) -> anyhow::Result<HistoryEntry> {
+    let e = entry(store, id)?;
+    let current = e.corrected.as_deref().unwrap_or(&e.text);
+    let from: Vec<&str> = from.split_whitespace().collect();
+    let tokens: Vec<&str> = current.split_whitespace().collect();
+    let to = to.trim();
+    if from.is_empty() || to.is_empty() || from.len() > tokens.len() {
+        return Ok(e);
+    }
+    let Some(i) = (0..=tokens.len() - from.len()).find(|&i| from.iter().enumerate().all(|(k, w)| strip_edges(tokens[i + k]) == *w)) else {
+        return Ok(e);
+    };
+    let first = tokens[i];
+    let last = tokens[i + from.len() - 1];
+    let lead = &first[..first.len() - first.trim_start_matches(is_leading_punct).len()];
+    let trail = &last[last.trim_end_matches(is_trailing_punct).len()..];
+    let replacement = format!("{lead}{to}{trail}");
+    let mut words: Vec<&str> = tokens[..i].to_vec();
+    words.push(&replacement);
+    words.extend_from_slice(&tokens[i + from.len()..]);
+    store.set_corrected(id, &words.join(" "))?;
+    entry(store, id)
+}
+
 /// Saves the user's own version of the text (e.g. "Keep" on a Retry result).
 pub fn set_corrected_text(store: &Store, id: i64, text: &str) -> anyhow::Result<HistoryEntry> {
     let text = text.trim();
@@ -56,7 +83,7 @@ fn is_trailing_punct(c: char) -> bool {
     matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | ')' | ']' | '}' | '”' | '’')
 }
 
-fn strip_edges(s: &str) -> &str {
+pub(crate) fn strip_edges(s: &str) -> &str {
     s.trim_start_matches(is_leading_punct).trim_end_matches(is_trailing_punct)
 }
 
@@ -104,6 +131,18 @@ mod tests {
         // A second fix builds on the corrected text.
         let e = fix_word(&s, id, 0, "Check").unwrap();
         assert_eq!(e.corrected.as_deref(), Some("Check the Medusa build."));
+    }
+
+    #[test]
+    fn apply_correction_replaces_first_matching_words_only() {
+        let (s, id) = store_with("(reducibility) and reducibility.");
+        let e = apply_correction(&s, id, "reducibility", "Medusa").unwrap();
+        assert_eq!(e.corrected.as_deref(), Some("(Medusa) and reducibility."));
+        let e = apply_correction(&s, id, "and reducibility", "Claude Code").unwrap();
+        assert_eq!(e.corrected.as_deref(), Some("(Medusa) Claude Code."), "multi-word, trailing punctuation kept");
+        let e = apply_correction(&s, id, "missing", "X").unwrap();
+        assert_eq!(e.corrected.as_deref(), Some("(Medusa) Claude Code."), "no match: unchanged");
+        assert!(s.words().unwrap().is_empty(), "the caller adds the dictionary word");
     }
 
     #[test]

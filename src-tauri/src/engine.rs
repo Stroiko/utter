@@ -16,8 +16,8 @@ pub const MAX_RETRY_SAMPLES: usize = 60 * 16_000;
 
 pub enum Work {
     Hotkey(HotkeyEvent),
-    /// Transcribe saved audio with the current dictionary and reply with the text.
-    Retranscribe { samples: Vec<f32>, reply: Sender<anyhow::Result<String>> },
+    /// Transcribe audio with the current dictionary plus `extra_vocabulary` and reply with the text.
+    Retranscribe { samples: Vec<f32>, extra_vocabulary: Vec<String>, reply: Sender<anyhow::Result<String>> },
 }
 
 /// Handle the UI commands use to queue work on the dictation thread.
@@ -33,12 +33,18 @@ impl Engine {
 
     /// Blocks until the dictation thread replies (at most `RETRY_TIMEOUT`).
     pub fn retranscribe(&self, samples: Vec<f32>) -> anyhow::Result<String> {
+        self.retranscribe_with(samples, Vec::new())
+    }
+
+    /// Like `retranscribe`, with extra words boosted on top of the dictionary (to check a candidate
+    /// word before offering it).
+    pub fn retranscribe_with(&self, samples: Vec<f32>, extra_vocabulary: Vec<String>) -> anyhow::Result<String> {
         if samples.len() > MAX_RETRY_SAMPLES {
             return Err(anyhow!("Retry works on dictations up to 60 seconds"));
         }
         let (reply, rx) = mpsc::channel();
         self.tx
-            .send(Work::Retranscribe { samples, reply })
+            .send(Work::Retranscribe { samples, extra_vocabulary, reply })
             .map_err(|_| anyhow!("Dictation isn't running, so Retry isn't available"))?;
         match rx.recv_timeout(RETRY_TIMEOUT) {
             Ok(result) => result,
@@ -56,7 +62,7 @@ mod tests {
     fn retranscribe_returns_the_dictation_threads_reply() {
         let (tx, rx) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            if let Ok(Work::Retranscribe { samples, reply }) = rx.recv() {
+            if let Ok(Work::Retranscribe { samples, reply, .. }) = rx.recv() {
                 reply.send(Ok(format!("{} samples", samples.len()))).unwrap();
             }
         });
@@ -71,6 +77,18 @@ mod tests {
         let err = Engine::new(tx).retranscribe(samples).unwrap_err();
         assert!(err.to_string().contains("60 seconds"), "{err}");
         assert!(rx.try_recv().is_err(), "nothing queued for the dictation thread");
+    }
+
+    #[test]
+    fn retranscribe_with_sends_extra_vocabulary() {
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            if let Ok(Work::Retranscribe { extra_vocabulary, reply, .. }) = rx.recv() {
+                reply.send(Ok(extra_vocabulary.join(","))).unwrap();
+            }
+        });
+        assert_eq!(Engine::new(tx).retranscribe_with(vec![0.0; 3], vec!["Medusa".into()]).unwrap(), "Medusa");
+        worker.join().unwrap();
     }
 
     #[test]

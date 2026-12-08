@@ -788,3 +788,143 @@ input {
     transition: none !important;
   }
 }
+
+/* Suggestion prompt (its own small window) */
+
+html:has(.suggest-body),
+body.suggest-body,
+body.suggest-body #root {
+  height: 100%;
+  overflow: hidden;
+}
+
+.suggest {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 100%;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--honey);
+}
+
+.suggest-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.suggest-text p {
+  margin: 0;
+}
+
+.suggest-title strong {
+  color: var(--honey);
+}
+
+.suggest-detail {
+  color: var(--muted);
+  font-size: var(--step--1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.suggest-actions {
+  display: grid;
+  gap: 6px;
+}
+
+.suggest-actions button {
+  border-radius: 6px;
+  padding: 3px 14px;
+  font-size: var(--step--1);
+  cursor: pointer;
+}
+
+.suggest-add {
+  border: 1px solid var(--honey);
+  background: var(--honey);
+  color: var(--honey-ink);
+  font-weight: 600;
+}
+
+.suggest-dismiss {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+}
+
+/* Listening pill (its own transparent window) */
+
+html:has(.indicator-body),
+body.indicator-body,
+body.indicator-body #root {
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+.indicator {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 100%;
+  border-radius: 999px;
+  background: rgba(25, 23, 35, 0.92);
+  border: 1px solid var(--line);
+}
+
+.indicator-bar {
+  width: 4px;
+  height: 18px;
+  border-radius: 2px;
+  background: var(--honey);
+  transform-origin: center;
+  transition: transform 60ms linear;
+}
+
+.indicator-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--honey);
+  animation: indicator-pulse 0.9s ease-in-out infinite;
+}
+
+@keyframes indicator-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .indicator-dot {
+    animation: none;
+    opacity: 0.8;
+  }
+  .indicator-bar {
+    transition: none;
+  }
+}
+
+.setting-select {
+  max-width: 300px;
+  min-width: 220px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--step--1);
+}
+
+.setting-select:focus-visible {
+  border-color: var(--honey);
+}

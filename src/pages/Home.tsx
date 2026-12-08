@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { history, onDictation, type HistoryEntry, type Stats } from "../lib/api";
+import { history, onDictation, onDictionaryChanged, type HistoryEntry, type Stats } from "../lib/api";
 import { HistoryRow } from "../components/HistoryRow";
 import { StatsPanel } from "../components/StatsPanel";
 
@@ -59,6 +59,19 @@ export function Home({ onMarkForTesting }: Props) {
     const off = onDictation((entry) => {
       if (!search.trim()) setEntries((prev) => [entry, ...(prev ?? [])]);
       refreshStats();
+    });
+    return () => {
+      off.then((f) => f());
+    };
+  }, [search]);
+
+  // Accepting a suggestion fixes that dictation's text too.
+  useEffect(() => {
+    const off = onDictionaryChanged(() => {
+      history
+        .list(search)
+        .then(setEntries)
+        .catch((e) => setError(String(e)));
     });
     return () => {
       off.then((f) => f());

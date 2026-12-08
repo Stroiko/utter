@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 use serde::Serialize;
 
 use crate::audio::wav;
+use crate::corrections::{suggest, Suggestion, Suggestions};
 use crate::engine::Engine;
 use crate::errors::{AppError, AppErrors};
 use crate::history::{self, Stats};
@@ -101,11 +102,66 @@ pub fn history_retry(db: Db, engine: State<Engine>, id: i64) -> Result<String, S
 #[derive(Serialize)]
 pub struct Settings {
     pub save_audio: bool,
+    pub learn_corrections: bool,
+    /// `None`: the Windows default microphone. An endpoint ID.
+    pub mic_device: Option<String>,
+    /// The picked mic's name, shown while it's unplugged.
+    pub mic_device_name: Option<String>,
+    pub show_indicator: bool,
 }
 
 #[tauri::command]
 pub fn settings_get(db: Db) -> Result<Settings, String> {
-    Ok(Settings { save_audio: db.save_audio().map_err(err)? })
+    Ok(Settings {
+        save_audio: db.save_audio().map_err(err)?,
+        learn_corrections: db.learn_corrections().map_err(err)?,
+        mic_device: db.mic_device().map_err(err)?,
+        mic_device_name: db.mic_device_name().map_err(err)?,
+        show_indicator: db.show_indicator().map_err(err)?,
+    })
+}
+
+/// Picks the microphone by endpoint ID (`None` = the Windows default). Applies from the next
+/// dictation.
+#[tauri::command]
+pub fn settings_set_mic(db: Db, id: Option<String>, name: Option<String>) -> Result<Settings, String> {
+    let mic = id.as_deref().map(|id| (id, name.as_deref().unwrap_or("")));
+    db.set_mic_device(mic).map_err(err)?;
+    log::info!("settings: microphone {}", if mic.is_some() { "chosen" } else { "set to the Windows default" });
+    settings_get(db)
+}
+
+#[tauri::command]
+pub fn settings_set_show_indicator(db: Db, on: bool) -> Result<Settings, String> {
+    db.set_show_indicator(on).map_err(err)?;
+    settings_get(db)
+}
+
+#[derive(Serialize)]
+pub struct Mics {
+    pub devices: Vec<crate::audio::MicInfo>,
+    /// The Windows default.
+    pub default: Option<crate::audio::MicInfo>,
+}
+
+/// The microphones Windows knows about. Enumerating can be slow (Bluetooth), so it runs off the
+/// async runtime's threads.
+#[tauri::command]
+pub async fn mic_list() -> Result<Mics, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let (devices, default) = crate::audio::input_devices();
+        Mics { devices, default }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Off stops watching pasted text, including a watch already running.
+#[tauri::command]
+pub fn settings_set_learn_corrections(db: Db, on: bool) -> Result<Settings, String> {
+    db.set_learn_corrections(on).map_err(err)?;
+    log::info!("settings: learn from corrections {}", if on { "on" } else { "off" });
+    settings_get(db)
 }
 
 /// Turning audio saving off deletes every saved clip not marked for testing.
@@ -118,4 +174,34 @@ pub fn settings_set_save_audio(db: Db, on: bool) -> Result<Settings, String> {
         log::info!("settings: audio saving off; deleted {n} clip(s)");
     }
     settings_get(db)
+}
+
+/// The suggestion on show (the prompt window asks when it loads, in case it missed the event).
+#[tauri::command]
+pub fn suggestion_current(suggestions: State<Suggestions>) -> Option<Suggestion> {
+    suggestions.showing()
+}
+
+/// "Add": the word goes into the dictionary and the dictation's text gets the fix. On an error the
+/// prompt stays up to show it, unless the suggestion is gone anyway.
+#[tauri::command]
+pub fn suggestion_accept(app: AppHandle, db: Db, suggestions: State<Suggestions>, id: u64) -> Result<(), String> {
+    let result = suggestions.accept(&db, id);
+    if result.is_ok() || suggestions.showing().is_none() {
+        suggest::hide(&app);
+    }
+    result.map_err(err)?;
+    log::info!("corrections: suggestion #{id} added to the dictionary");
+    let _ = app.emit("utter://dictionary-changed", ());
+    Ok(())
+}
+
+/// "Not now": the word isn't offered again this session. A newer prompt that replaced this one
+/// stays up.
+#[tauri::command]
+pub fn suggestion_dismiss(app: AppHandle, suggestions: State<Suggestions>, id: u64) {
+    if suggestions.dismiss(id).is_some() {
+        suggest::hide(&app);
+        log::info!("corrections: suggestion #{id} declined");
+    }
 }

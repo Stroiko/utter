@@ -6,6 +6,16 @@ no subscription, no telemetry, and no graphics card required.
 
 **Status:** in development.
 
+## Learning from your corrections
+
+If you retype a word right after Utter pastes it (say "reducibility" → "Medusa"), Utter offers to
+add the new word to your dictionary. To notice, it reads the text field you pasted into through
+Windows UI Automation, for at most 30 seconds after each paste, and compares only the text it
+pasted; it never stores the rest of the field and never reads password boxes. Before offering a
+word it re-listens to that dictation's audio (kept in memory, not saved) to check you really said
+it. Nothing is saved unless you click **Add**. Turn it off in Settings → Privacy → "Learn from my
+corrections".
+
 ## Building from source
 
 You need Rust (MSVC toolchain), Node 22 + pnpm, the Visual Studio 2022 C++ Build Tools, and CMake

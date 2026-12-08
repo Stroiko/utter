@@ -92,6 +92,34 @@ Second real test (2026-12-08, transcribe.cpp Q5_K_M, **empty dictionary**): Kevi
 came out "Medusa". So the miss is not reliable on this engine. The M2a before/after demo needs a word
 that this engine gets wrong repeatedly with an empty dictionary (check 3 tries before filming).
 
+## Correction watcher coverage (M2c Task 1, 2026-12-08)
+
+`examples/uia_probe.rs`: reads the focused field through UI Automation and prints only its type and
+length plus whether a typed test phrase is present (never the text itself).
+
+| App | Focused element | Pattern | Reads back the typed phrase |
+|---|---|---|---|
+| Notepad (Win 11) | Document | TextPattern | yes |
+| Edge, `<textarea>` | Pane on the first query, Edit on the second | TextPattern | yes, from the **second** query (Chromium turns accessibility on when first asked) |
+| T3 Code (Electron) | Edit | TextPattern | text read (len only); stand-in for Slack / VS Code, which use the same engine |
+| Windows Terminal | Text (whole buffer, ~490 chars) | TextPattern | yes |
+| Slack | not tested (typing into a real workspace risks sending a message) | | |
+| VS Code, Chrome | not installed | | |
+| Notepad++ (Scintilla editor) | not watched: the editor doesn't expose its text to UI Automation (safe; seen 2026-12-08) | | |
+| Store (UWP) apps, e.g. Calculator, Settings | not watched: the window belongs to ApplicationFrameHost, the field to the app's own process, so the process check fails (safe) | | |
+
+Prompt window: a Tauri window built with `focusable(false)`, `focused(false)`, always on top and no
+decorations, shown while Notepad had focus. Notepad stayed in front and kept receiving keystrokes.
+
+Automated check (Task 5, `corrections::uia` tests): the real UI Automation reader against an
+off-screen edit box the test owns (no keystrokes, no other app). A retyped word is caught, a field
+that doesn't contain the paste is never watched, and a password box is never read.
+
+Only dictations up to 20 s are watched (`MAX_CHECK_SAMPLES`): the audio check shares the dictation
+thread, so a hotkey press during it waits (under ~1 s on CPU).
+
+Prompt seen working end to end in: _pending the hand check (Notepad, then Slack or a browser)._
+
 ## Paste matrix
 
 Not tested yet (M1 Task 6).

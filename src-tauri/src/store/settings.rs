@@ -5,6 +5,10 @@ use rusqlite::{params, OptionalExtension};
 use super::Store;
 
 const SAVE_AUDIO: &str = "save_audio";
+const LEARN_CORRECTIONS: &str = "learn_corrections";
+const MIC_DEVICE: &str = "mic_device";
+const MIC_DEVICE_NAME: &str = "mic_device_name";
+const SHOW_INDICATOR: &str = "show_indicator";
 
 impl Store {
     fn setting(&self, key: &str) -> anyhow::Result<Option<String>> {
@@ -27,11 +31,88 @@ impl Store {
     pub fn set_save_audio(&self, on: bool) -> anyhow::Result<()> {
         self.set_setting(SAVE_AUDIO, if on { "1" } else { "0" })
     }
+
+    /// Watch pasted text for corrections? On unless the user turned it off.
+    pub fn learn_corrections(&self) -> anyhow::Result<bool> {
+        Ok(self.setting(LEARN_CORRECTIONS)?.as_deref() != Some("0"))
+    }
+
+    pub fn set_learn_corrections(&self, on: bool) -> anyhow::Result<()> {
+        self.set_setting(LEARN_CORRECTIONS, if on { "1" } else { "0" })
+    }
+
+    /// The microphone the user picked (its Windows endpoint ID), or `None` for the Windows default.
+    pub fn mic_device(&self) -> anyhow::Result<Option<String>> {
+        Ok(self.setting(MIC_DEVICE)?.filter(|s| !s.is_empty()))
+    }
+
+    /// The picked microphone's name when it was chosen, to show while it's unplugged.
+    pub fn mic_device_name(&self) -> anyhow::Result<Option<String>> {
+        Ok(self.setting(MIC_DEVICE_NAME)?.filter(|s| !s.is_empty()))
+    }
+
+    /// `Some((id, name))` picks a mic; `None` goes back to the Windows default.
+    pub fn set_mic_device(&self, mic: Option<(&str, &str)>) -> anyhow::Result<()> {
+        match mic.filter(|(id, _)| !id.is_empty()) {
+            Some((id, name)) => {
+                self.set_setting(MIC_DEVICE, id)?;
+                self.set_setting(MIC_DEVICE_NAME, name)
+            }
+            None => {
+                self.conn().execute("DELETE FROM settings WHERE key IN (?1, ?2)", params![MIC_DEVICE, MIC_DEVICE_NAME])?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Show the small "listening" pill while dictating? On unless the user turned it off.
+    pub fn show_indicator(&self) -> anyhow::Result<bool> {
+        Ok(self.setting(SHOW_INDICATOR)?.as_deref() != Some("0"))
+    }
+
+    pub fn set_show_indicator(&self, on: bool) -> anyhow::Result<()> {
+        self.set_setting(SHOW_INDICATOR, if on { "1" } else { "0" })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::store::Store;
+
+    #[test]
+    fn learn_corrections_defaults_on_and_roundtrips() {
+        let s = Store::open_in_memory().unwrap();
+        assert!(s.learn_corrections().unwrap());
+        s.set_learn_corrections(false).unwrap();
+        assert!(!s.learn_corrections().unwrap());
+        s.set_learn_corrections(true).unwrap();
+        assert!(s.learn_corrections().unwrap());
+    }
+
+    #[test]
+    fn mic_device_defaults_to_windows_default_and_roundtrips() {
+        let s = Store::open_in_memory().unwrap();
+        assert_eq!(s.mic_device().unwrap(), None);
+        s.set_mic_device(Some(("wasapi:{shure}", "Microphone (Shure MV7+)"))).unwrap();
+        assert_eq!(s.mic_device().unwrap().as_deref(), Some("wasapi:{shure}"));
+        assert_eq!(s.mic_device_name().unwrap().as_deref(), Some("Microphone (Shure MV7+)"));
+        s.set_mic_device(Some(("", "x"))).unwrap();
+        assert_eq!(s.mic_device().unwrap(), None, "blank means the Windows default");
+        s.set_mic_device(Some(("wasapi:{x}", "X"))).unwrap();
+        s.set_mic_device(None).unwrap();
+        assert_eq!(s.mic_device().unwrap(), None);
+        assert_eq!(s.mic_device_name().unwrap(), None);
+    }
+
+    #[test]
+    fn show_indicator_defaults_on_and_roundtrips() {
+        let s = Store::open_in_memory().unwrap();
+        assert!(s.show_indicator().unwrap());
+        s.set_show_indicator(false).unwrap();
+        assert!(!s.show_indicator().unwrap());
+        s.set_show_indicator(true).unwrap();
+        assert!(s.show_indicator().unwrap());
+    }
 
     #[test]
     fn save_audio_defaults_off_and_roundtrips() {
