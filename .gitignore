@@ -1,0 +1,12 @@
+node_modules/
+target/
+dist/
+*.log
+.env
+models/
+
+.superpowers/
+src-tauri/target/
+src-tauri/gen/
+*.wav
+!src-tauri/tests/fixtures/*.wav
