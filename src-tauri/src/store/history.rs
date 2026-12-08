@@ -4,6 +4,7 @@ use rusqlite::{params, OptionalExtension, Row};
 use serde::Serialize;
 
 use super::Store;
+use crate::history::{day_streak, local_day, Stats};
 
 /// A finished dictation to record.
 pub struct NewDictation<'a> {
@@ -140,6 +141,18 @@ impl Store {
         let mut stmt = conn.prepare("SELECT id, audio_file, created_at, for_testing FROM dictations WHERE audio_file IS NOT NULL ORDER BY id")?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Home page stats as of `now` (unix seconds), with days counted in the user's time zone.
+    pub fn stats(&self, now: i64, tz_offset_min: i32) -> anyhow::Result<Stats> {
+        let conn = self.conn();
+        let (total_words, audio_ms): (i64, i64) =
+            conn.query_row("SELECT COALESCE(SUM(words), 0), COALESCE(SUM(audio_ms), 0) FROM dictations", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut stmt = conn.prepare("SELECT created_at FROM dictations ORDER BY created_at DESC")?;
+        let mut days: Vec<i64> = stmt.query_map([], |r| r.get::<_, i64>(0))?.map(|t| t.map(|t| local_day(t, tz_offset_min))).collect::<Result<_, _>>()?;
+        days.dedup();
+        let wpm = (audio_ms >= 60_000).then(|| ((total_words as f64) / (audio_ms as f64 / 60_000.0)).round() as u32);
+        Ok(Stats { total_words: total_words as u64, wpm, streak_days: day_streak(&days, local_day(now, tz_offset_min)) })
     }
 
     /// Clips marked "Use for testing" that still have audio: (id, file name, reference text).

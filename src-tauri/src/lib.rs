@@ -3,6 +3,7 @@ pub mod audio;
 pub mod commands;
 pub mod errors;
 pub mod foreground;
+pub mod history;
 pub mod hotkey;
 pub mod paste;
 pub mod pipeline;
