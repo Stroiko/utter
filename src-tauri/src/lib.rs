@@ -7,6 +7,7 @@ pub mod errors;
 pub mod eval;
 pub mod foreground;
 pub mod history;
+pub mod indicator;
 pub mod hotkey;
 pub mod paste;
 pub mod pipeline;
@@ -45,6 +46,7 @@ pub fn run() {
             let declined = Declined::default();
             app.manage(Suggestions::new(declined.clone()));
             corrections::suggest::create_window(&handle)?;
+            indicator::create_window(&handle)?;
             let prompt = handle.clone();
             let watcher = Watcher::spawn(engine, store.clone(), declined, Box::new(move |s| corrections::suggest::offer(&prompt, s)))?;
             std::thread::Builder::new().name("utter-dictation".into()).spawn(move || {
@@ -55,7 +57,7 @@ pub fn run() {
             })?;
             Ok(())
         })
-        // The prompt window stays alive (hidden), so closing the main window must quit Utter.
+        // The prompt and indicator windows stay alive (hidden), so closing the main window must quit Utter.
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 window.app_handle().exit(0);
@@ -76,6 +78,9 @@ pub fn run() {
             commands::settings_get,
             commands::settings_set_save_audio,
             commands::settings_set_learn_corrections,
+            commands::settings_set_mic,
+            commands::settings_set_show_indicator,
+            commands::mic_list,
             commands::suggestion_current,
             commands::suggestion_accept,
             commands::suggestion_dismiss
@@ -100,10 +105,14 @@ fn open_store(app: &AppHandle) -> Store {
 fn dictation_loop(app: AppHandle, store: Arc<Store>, watcher: Watcher, work_tx: Sender<Work>, work: Receiver<Work>) -> anyhow::Result<()> {
     let t0 = Instant::now();
     let transcriber = ParakeetTranscriber::load(&default_model_dir(), Device::Cpu)?;
-    let mut dictation = Dictation::new(MicRecorder::new_default(), transcriber, paste::system_paster()?, MIN_PRESS);
+    let mic_store = store.clone();
+    let recorder = MicRecorder::new(Box::new(move || mic_store.mic_device().unwrap_or(None)));
+    let indicator = indicator::Indicator::spawn(app.clone(), store.clone(), recorder.meter())?;
+    let mut dictation = Dictation::new(recorder, transcriber, paste::system_paster()?, MIN_PRESS);
     let events = app.clone();
     dictation.set_state_listener(Box::new(move |state| {
         let _ = events.emit("utter://state", state);
+        indicator.on_state(state);
     }));
     let vocab_store = store.clone();
     dictation.set_vocabulary_source(Box::new(move || dictionary_words(&vocab_store)));

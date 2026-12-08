@@ -103,11 +103,47 @@ pub fn history_retry(db: Db, engine: State<Engine>, id: i64) -> Result<String, S
 pub struct Settings {
     pub save_audio: bool,
     pub learn_corrections: bool,
+    /// `None`: the Windows default microphone.
+    pub mic_device: Option<String>,
+    pub show_indicator: bool,
 }
 
 #[tauri::command]
 pub fn settings_get(db: Db) -> Result<Settings, String> {
-    Ok(Settings { save_audio: db.save_audio().map_err(err)?, learn_corrections: db.learn_corrections().map_err(err)? })
+    Ok(Settings {
+        save_audio: db.save_audio().map_err(err)?,
+        learn_corrections: db.learn_corrections().map_err(err)?,
+        mic_device: db.mic_device().map_err(err)?,
+        show_indicator: db.show_indicator().map_err(err)?,
+    })
+}
+
+/// Picks the microphone (`None` = the Windows default). Applies from the next dictation.
+#[tauri::command]
+pub fn settings_set_mic(db: Db, name: Option<String>) -> Result<Settings, String> {
+    db.set_mic_device(name.as_deref()).map_err(err)?;
+    log::info!("settings: microphone {}", if name.is_some() { "chosen" } else { "set to the Windows default" });
+    settings_get(db)
+}
+
+#[tauri::command]
+pub fn settings_set_show_indicator(db: Db, on: bool) -> Result<Settings, String> {
+    db.set_show_indicator(on).map_err(err)?;
+    settings_get(db)
+}
+
+#[derive(Serialize)]
+pub struct Mics {
+    pub devices: Vec<String>,
+    /// The Windows default's name.
+    pub default: Option<String>,
+}
+
+/// The microphones Windows knows about.
+#[tauri::command]
+pub async fn mic_list() -> Mics {
+    let (devices, default) = crate::audio::input_device_names();
+    Mics { devices, default }
 }
 
 /// Off stops watching pasted text, including a watch already running.

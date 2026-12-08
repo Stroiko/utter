@@ -78,6 +78,10 @@ export interface Settings {
   save_audio: boolean;
   /** Watch pasted text for a retyped word and offer to add it. On by default. */
   learn_corrections: boolean;
+  /** null: the Windows default microphone */
+  mic_device: string | null;
+  /** Show the small "listening" pill while dictating. On by default. */
+  show_indicator: boolean;
 }
 
 export const settings = {
@@ -85,6 +89,8 @@ export const settings = {
   /** Turning it off deletes saved clips that aren't marked for testing. */
   setSaveAudio: (on: boolean) => invoke<Settings>("settings_set_save_audio", { on }),
   setLearnCorrections: (on: boolean) => invoke<Settings>("settings_set_learn_corrections", { on }),
+  setMic: (name: string | null) => invoke<Settings>("settings_set_mic", { name }),
+  setShowIndicator: (on: boolean) => invoke<Settings>("settings_set_show_indicator", { on }),
 };
 
 /** A word the user fixed after a paste, checked against the audio. */
@@ -109,3 +115,25 @@ export function onSuggestion(handler: (s: Suggestion) => void): Promise<Unlisten
 export function onDictionaryChanged(handler: () => void): Promise<UnlistenFn> {
   return listen("utter://dictionary-changed", () => handler());
 }
+
+/** What the "listening" pill shows. */
+export type IndicatorMode = "listening" | "working";
+
+export function onIndicatorMode(handler: (mode: IndicatorMode) => void): Promise<UnlistenFn> {
+  return listen<IndicatorMode>("utter://indicator", (e) => handler(e.payload));
+}
+
+/** Mic loudness 0..1, about 20 times a second while recording. */
+export function onMicLevel(handler: (level: number) => void): Promise<UnlistenFn> {
+  return listen<number>("utter://level", (e) => handler(e.payload));
+}
+
+export interface Mics {
+  devices: string[];
+  /** The Windows default's name */
+  default: string | null;
+}
+
+export const mics = {
+  list: () => invoke<Mics>("mic_list"),
+};

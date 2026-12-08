@@ -8,10 +8,10 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig(() => ({
   plugins: [react()],
 
-  // Two pages: the main window and the small suggestion prompt.
+  // Three pages: the main window, the suggestion prompt and the listening pill.
   build: {
     rollupOptions: {
-      input: { main: "index.html", suggest: "suggest.html" },
+      input: { main: "index.html", suggest: "suggest.html", indicator: "indicator.html" },
     },
   },
 
