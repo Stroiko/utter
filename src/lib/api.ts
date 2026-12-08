@@ -29,3 +29,57 @@ export const appErrors = () => invoke<AppError[]>("app_errors");
 export function onAppError(handler: (error: AppError) => void): Promise<UnlistenFn> {
   return listen<AppError>("utter://error", (e) => handler(e.payload));
 }
+
+export interface HistoryEntry {
+  id: number;
+  /** Unix seconds */
+  created_at: number;
+  /** Exactly what was pasted */
+  text: string;
+  /** The user's fixed version, if edited */
+  corrected: string | null;
+  /** Foreground process at key-down, e.g. "slack.exe" */
+  app: string | null;
+  audio_ms: number;
+  asr_ms: number;
+  words: number;
+  /** False when the text was left on the clipboard */
+  pasted: boolean;
+  has_audio: boolean;
+  for_testing: boolean;
+}
+
+export interface Stats {
+  total_words: number;
+  /** null until there's a minute of audio */
+  wpm: number | null;
+  streak_days: number;
+}
+
+export const history = {
+  list: (search?: string) => invoke<HistoryEntry[]>("history_list", { search: search?.trim() || null }),
+  stats: () => invoke<Stats>("history_stats", { tzOffsetMin: -new Date().getTimezoneOffset() }),
+  remove: (id: number) => invoke<void>("history_delete", { id }),
+  fixWord: (id: number, index: number, replacement: string) =>
+    invoke<HistoryEntry>("history_fix_word", { id, index, replacement }),
+  setCorrected: (id: number, text: string) => invoke<HistoryEntry>("history_set_corrected", { id, text }),
+  setTesting: (id: number, on: boolean, reference?: string) =>
+    invoke<HistoryEntry>("history_set_testing", { id, on, reference: reference ?? null }),
+  /** Re-transcribes the saved audio with the current dictionary. Returns the new text. */
+  retry: (id: number) => invoke<string>("history_retry", { id }),
+};
+
+/** A dictation was just recorded. */
+export function onDictation(handler: (entry: HistoryEntry) => void): Promise<UnlistenFn> {
+  return listen<HistoryEntry>("utter://dictation", (e) => handler(e.payload));
+}
+
+export interface Settings {
+  save_audio: boolean;
+}
+
+export const settings = {
+  get: () => invoke<Settings>("settings_get"),
+  /** Turning it off deletes saved clips that aren't marked for testing. */
+  setSaveAudio: (on: boolean) => invoke<Settings>("settings_set_save_audio", { on }),
+};

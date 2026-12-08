@@ -50,7 +50,16 @@ pub fn run() {
             commands::dictionary_list,
             commands::dictionary_add,
             commands::dictionary_remove,
-            commands::app_errors
+            commands::app_errors,
+            commands::history_list,
+            commands::history_stats,
+            commands::history_delete,
+            commands::history_fix_word,
+            commands::history_set_corrected,
+            commands::history_set_testing,
+            commands::history_retry,
+            commands::settings_get,
+            commands::settings_set_save_audio
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

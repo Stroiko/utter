@@ -1,5 +1,50 @@
 //! Fixing one misheard word in a dictation.
 
+use anyhow::{anyhow, bail};
+
+use crate::store::{HistoryEntry, Store, WordSource};
+
+fn entry(store: &Store, id: i64) -> anyhow::Result<HistoryEntry> {
+    store.dictation(id)?.ok_or_else(|| anyhow!("That dictation no longer exists"))
+}
+
+/// Fixes word `index` of the dictation's current text (corrected, else original), saves the
+/// corrected text, and adds the new word to the dictionary as "from history".
+pub fn fix_word(store: &Store, id: i64, index: usize, replacement: &str) -> anyhow::Result<HistoryEntry> {
+    let e = entry(store, id)?;
+    let current = e.corrected.as_deref().unwrap_or(&e.text);
+    let (text, word) = replace_word(current, index, replacement).ok_or_else(|| anyhow!("Type the word it should have been"))?;
+    store.add_word(&word, WordSource::History)?;
+    store.set_corrected(id, &text)?;
+    entry(store, id)
+}
+
+/// Saves the user's own version of the text (e.g. "Keep" on a Retry result).
+pub fn set_corrected_text(store: &Store, id: i64, text: &str) -> anyhow::Result<HistoryEntry> {
+    let text = text.trim();
+    if text.is_empty() {
+        bail!("The text can't be empty");
+    }
+    entry(store, id)?;
+    store.set_corrected(id, text)?;
+    entry(store, id)
+}
+
+/// Marks or unmarks a clip for the real-voice test set. Marking needs saved audio and the exact
+/// words spoken (`reference`), which become the corrected text.
+pub fn mark_for_testing(store: &Store, id: i64, on: bool, reference: Option<&str>) -> anyhow::Result<HistoryEntry> {
+    let e = entry(store, id)?;
+    if on {
+        if !e.has_audio {
+            bail!("Turn on audio saving to use this clip for testing");
+        }
+        let reference = reference.map(str::trim).filter(|r| !r.is_empty()).ok_or_else(|| anyhow!("Type exactly what you said"))?;
+        store.set_corrected(id, reference)?;
+    }
+    store.set_for_testing(id, on)?;
+    entry(store, id)
+}
+
 fn is_edge_punct(c: char) -> bool {
     c.is_ascii_punctuation()
 }
@@ -29,6 +74,56 @@ pub fn replace_word(text: &str, index: usize, replacement: &str) -> Option<(Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::{NewDictation, Store, WordSource};
+
+    fn store_with(text: &str) -> (Store, i64) {
+        let s = Store::open_in_memory().unwrap();
+        let id = s.add_dictation(&NewDictation { created_at: 1, text, app: None, audio_ms: 1, asr_ms: 1, pasted: true }).unwrap();
+        (s, id)
+    }
+
+    #[test]
+    fn fix_word_updates_corrected_text_and_adds_history_word() {
+        let (s, id) = store_with("Review the reducibility build.");
+        let e = fix_word(&s, id, 2, "Medusa").unwrap();
+        assert_eq!(e.corrected.as_deref(), Some("Review the Medusa build."));
+        assert_eq!(e.text, "Review the reducibility build.", "original kept");
+        let w = &s.words().unwrap()[0];
+        assert_eq!((w.word.as_str(), w.source), ("Medusa", WordSource::History));
+        // A second fix builds on the corrected text.
+        let e = fix_word(&s, id, 0, "Check").unwrap();
+        assert_eq!(e.corrected.as_deref(), Some("Check the Medusa build."));
+    }
+
+    #[test]
+    fn fix_word_errors_for_unknown_row_or_bad_index() {
+        let (s, id) = store_with("a b");
+        assert!(fix_word(&s, id + 1, 0, "x").is_err());
+        assert!(fix_word(&s, id, 5, "x").is_err());
+        assert!(s.words().unwrap().is_empty());
+    }
+
+    #[test]
+    fn mark_for_testing_needs_audio_and_reference() {
+        let (s, id) = store_with("raw");
+        let err = mark_for_testing(&s, id, true, Some("what I said")).unwrap_err();
+        assert!(err.to_string().contains("Turn on audio saving"), "{err}");
+        s.set_audio_file(id, Some("1.wav")).unwrap();
+        assert!(mark_for_testing(&s, id, true, Some("   ")).is_err());
+        let e = mark_for_testing(&s, id, true, Some(" what I said ")).unwrap();
+        assert!(e.for_testing);
+        assert_eq!(e.corrected.as_deref(), Some("what I said"));
+        let e = mark_for_testing(&s, id, false, None).unwrap();
+        assert!(!e.for_testing);
+        assert_eq!(e.corrected.as_deref(), Some("what I said"), "unmarking keeps the text");
+    }
+
+    #[test]
+    fn set_corrected_text_rejects_blank() {
+        let (s, id) = store_with("raw");
+        assert!(set_corrected_text(&s, id, "  ").is_err());
+        assert_eq!(set_corrected_text(&s, id, " fixed ").unwrap().corrected.as_deref(), Some("fixed"));
+    }
 
     fn pair(a: &str, b: &str) -> Option<(String, String)> {
         Some((a.to_string(), b.to_string()))
