@@ -132,7 +132,8 @@ impl Doc {
         Ok(self)
     }
 
-    /// The text as plain lines: list markers as `- ` / `1. `, links as `text (url)`.
+    /// The text as plain lines: list markers as `- ` / `1. `, links as `text (url)` (a `mailto:`
+    /// link as `text (address)`).
     pub fn plain(&self) -> String {
         plain_blocks(&self.content, 0).join("\n")
     }
@@ -265,6 +266,14 @@ fn bare(s: &str) -> &str {
     s.strip_suffix('/').unwrap_or(s)
 }
 
+/// A link's URL as plain text shows it: a `mailto:` link as just the address.
+fn plain_url(url: &str) -> &str {
+    match url.get(..7) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("mailto:") => &url[7..],
+        _ => url,
+    }
+}
+
 /// One piece of inline content: a hard break, or consecutive text nodes sharing the same link
 /// (or no link). TipTap splits a link into several nodes where other marks change inside it.
 enum Run<'a> {
@@ -301,7 +310,7 @@ fn inline_plain(inlines: &[Inline]) -> String {
                 out.push_str(&text);
                 if let Some(url) = href {
                     if bare(&text) != bare(url) {
-                        out.push_str(&format!(" ({url})"));
+                        out.push_str(&format!(" ({})", plain_url(url)));
                     }
                 }
             }
@@ -481,6 +490,18 @@ mod tests {
         );
         assert_eq!(d.plain(), "example.com");
         assert_eq!(d.html(), r#"<a href="https://example.com/">example.com</a>"#);
+    }
+
+    #[test]
+    fn mailto_link_shows_the_address_without_the_scheme() {
+        let link = |text: &str| {
+            doc(&format!(
+                r#"{{"type":"doc","content":[{{"type":"paragraph","content":[{{"type":"text","text":"{text}","marks":[{{"type":"link","attrs":{{"href":"mailto:a@b.co"}}}}]}}]}}]}}"#
+            ))
+        };
+        assert_eq!(link("Email me").plain(), "Email me (a@b.co)");
+        assert_eq!(link("Email me").html(), r#"<a href="mailto:a@b.co">Email me</a>"#);
+        assert_eq!(link("a@b.co").plain(), "a@b.co");
     }
 
     #[test]
