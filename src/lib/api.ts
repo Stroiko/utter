@@ -143,6 +143,8 @@ export interface Settings {
   mic_device_name: string | null;
   /** Show the small "listening" pill while dictating. On by default. */
   show_indicator: boolean;
+  /** Remove "um", "uh" and similar sounds from dictations. On by default. */
+  remove_fillers: boolean;
 }
 
 export const settings = {
@@ -152,6 +154,7 @@ export const settings = {
   setLearnCorrections: (on: boolean) => invoke<Settings>("settings_set_learn_corrections", { on }),
   setMic: (mic: MicInfo | null) => invoke<Settings>("settings_set_mic", { id: mic?.id ?? null, name: mic?.name ?? null }),
   setShowIndicator: (on: boolean) => invoke<Settings>("settings_set_show_indicator", { on }),
+  setRemoveFillers: (on: boolean) => invoke<Settings>("settings_set_remove_fillers", { on }),
 };
 
 /** A word the user fixed after a paste, checked against the audio. */
