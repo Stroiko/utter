@@ -228,18 +228,8 @@ pub fn theme_get(db: Db) -> ThemeState {
 /// through `utter://theme`.
 #[tauri::command]
 pub fn theme_set(app: AppHandle, db: Db, theme: crate::theme::Theme) -> Result<ThemeState, String> {
-    use crate::theme::{Rgb, Theme};
-    match &theme {
-        Theme::Preset { id } if !crate::theme::presets().iter().any(|p| p.id == id) => return Err("That theme doesn't exist".into()),
-        Theme::Custom { primary, secondary, tertiary } => {
-            let ok = Rgb::parse(primary).is_some()
-                && Rgb::parse(secondary).is_some()
-                && tertiary.as_deref().is_none_or(|t| t.is_empty() || Rgb::parse(t).is_some());
-            if !ok {
-                return Err("Colours must look like #rrggbb".into());
-            }
-        }
-        _ => {}
+    if !crate::theme::is_valid(&theme) {
+        return Err("That theme couldn't be used. Pick another one.".into());
     }
     db.set_theme(&theme).map_err(err)?;
     let state = theme_state(theme);

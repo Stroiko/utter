@@ -14,6 +14,7 @@
   --focus: #c47f17;
   --scheme: light;
   --danger: #b3261e;
+  --danger-ink: #ffffff;
   --danger-surface: #f8e0da;
   --scrollbar: #d6bf98;
   --scrollbar-hover: #bfa275;
@@ -430,7 +431,7 @@ input {
 
 .btn-danger {
   background: var(--danger);
-  color: #fff;
+  color: var(--danger-ink);
 }
 
 /* Home */
@@ -758,7 +759,7 @@ input {
 }
 
 .dialog::backdrop {
-  background: rgb(48 38 26 / 0.35);
+  background: rgb(0 0 0 / 0.35);
 }
 
 .dialog h2 {

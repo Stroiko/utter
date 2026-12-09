@@ -81,6 +81,7 @@ impl Store {
             .ok()
             .flatten()
             .and_then(|json| serde_json::from_str(&json).ok())
+            .filter(crate::theme::is_valid)
             .unwrap_or_default()
     }
 
@@ -145,6 +146,8 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         s.set_setting("theme", "{not json").unwrap();
         assert_eq!(s.theme(), crate::theme::Theme::default());
+        s.set_setting("theme", r##"{"kind":"custom","primary":"#fff","secondary":"#000000","tertiary":null}"##).unwrap();
+        assert_eq!(s.theme(), crate::theme::Theme::default(), "valid JSON, bad colour");
     }
 
     #[test]

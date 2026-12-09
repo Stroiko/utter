@@ -109,7 +109,7 @@ pub fn presets() -> Vec<PresetInfo> {
         .collect()
 }
 
-fn fixed(pairs: [(&'static str, &str); 17]) -> Tokens {
+fn fixed(pairs: [(&'static str, &str); 18]) -> Tokens {
     Tokens(pairs.iter().map(|(n, v)| (*n, v.to_string())).collect())
 }
 
@@ -128,6 +128,7 @@ fn cream() -> Tokens {
         ("--honey-text", "#8a5608"),
         ("--honey-ink", "#2e1c03"),
         ("--danger", "#b3261e"),
+        ("--danger-ink", "#ffffff"),
         ("--danger-surface", "#f8e0da"),
         ("--scrollbar", "#d6bf98"),
         ("--scrollbar-hover", "#bfa275"),
@@ -151,6 +152,7 @@ fn dark() -> Tokens {
         ("--honey-text", "#f0b44c"),
         ("--honey-ink", "#2a1d05"),
         ("--danger", "#ff8f8f"),
+        ("--danger-ink", "#2a0b0b"),
         ("--danger-surface", "#2b1d26"),
         ("--scrollbar", "#3a3550"),
         ("--scrollbar-hover", "#4d4766"),
@@ -159,38 +161,57 @@ fn dark() -> Tokens {
     ])
 }
 
-/// Steps `color` toward `target` until it reads on every background (or reaches `target`).
-fn until_readable(color: Rgb, target: Rgb, backgrounds: &[Rgb]) -> Rgb {
-    (0..=20).map(|i| color.mix(target, i as f64 / 20.0)).find(|c| min_contrast(*c, backgrounds) >= READABLE).unwrap_or(target)
+/// Steps `color` toward `target` until it reaches `ratio` on every background (or is `target`).
+fn until_contrast(color: Rgb, target: Rgb, backgrounds: &[Rgb], ratio: f64) -> Rgb {
+    (0..=20).map(|i| color.mix(target, i as f64 / 20.0)).find(|c| min_contrast(*c, backgrounds) >= ratio).unwrap_or(target)
 }
 
-/// A full theme from three colours. Text is black-ish or white-ish, whichever reads best on all
-/// three surfaces; a sidebar colour that would make that text unreadable is pulled toward the page.
+fn until_readable(color: Rgb, target: Rgb, backgrounds: &[Rgb]) -> Rgb {
+    until_contrast(color, target, backgrounds, READABLE)
+}
+
+/// An accent this close to the page would make buttons vanish.
+const VISIBLE: f64 = 1.8;
+
+/// A full theme from three colours. Text is black-ish or white-ish, whichever reads best, and backs
+/// off toward pure black/white until it reads; a sidebar colour that would make it unreadable is
+/// pulled toward the page; an accent that matches the page is nudged until it shows.
 fn derive(primary: Rgb, page: Rgb, sidebar: Option<Rgb>) -> Tokens {
     let light = contrast(BLACK, page) >= contrast(WHITE, page);
-    let text = if light { BLACK.mix(page, 0.12) } else { WHITE.mix(page, 0.1) };
+    let extreme = if light { BLACK } else { WHITE };
     // Cards: lighter than the page on most themes; on a near-white page, a touch darker.
     let surface = if !light {
         page.mix(WHITE, 0.07)
     } else if page.luminance() > 0.85 {
-        page.mix(text, 0.035)
+        page.mix(BLACK, 0.03)
     } else {
         page.mix(WHITE, 0.4)
     };
+    // On mid-tone pages a card shaded the usual way can leave no readable text colour: shade it the
+    // other way (away from the text) instead.
+    let away = if light { WHITE } else { BLACK };
+    let surface = if contrast(extreme, surface) < READABLE + 0.2 { page.mix(away, 0.07) } else { surface };
+    let tinted = if light { BLACK.mix(page, 0.12) } else { WHITE.mix(page, 0.1) };
+    let text = until_readable(tinted, extreme, &[page, surface]);
     let mut sidebar = sidebar.unwrap_or_else(|| if light { page.mix(BLACK, 0.05) } else { page.mix(WHITE, 0.04) });
     for _ in 0..20 {
-        if min_contrast(text, &[sidebar]) >= READABLE + 1.5 {
+        if min_contrast(text, &[sidebar]) >= READABLE {
             break;
         }
         sidebar = sidebar.mix(page, 0.25);
+    }
+    if min_contrast(text, &[sidebar]) < READABLE {
+        sidebar = page;
     }
     let surfaces = [page, surface, sidebar];
     let muted = (0..=10)
         .map(|i| text.mix(page, 0.45 - i as f64 * 0.045))
         .find(|c| min_contrast(*c, &surfaces) >= READABLE)
         .unwrap_or(text);
-    let honey_text = until_readable(primary, text, &[page, surface]);
-    let honey_soft = page.mix(primary, 0.35);
+    let accent = until_contrast(primary, text, &[page, surface], VISIBLE);
+    let honey_text = until_readable(accent, text, &[page, surface]);
+    let honey_soft = page.mix(accent, 0.35);
+    let honey_soft = if honey_soft == page { page.mix(text, 0.12) } else { honey_soft };
     let honey_soft_text = until_readable(text, ink_for(honey_soft), &[honey_soft]);
     let danger = if light { Rgb(0xb3, 0x26, 0x1e) } else { Rgb(0xff, 0x8f, 0x8f) };
     let danger = until_readable(danger, text, &[page, surface]);
@@ -201,22 +222,38 @@ fn derive(primary: Rgb, page: Rgb, sidebar: Option<Rgb>) -> Tokens {
         ("--line", page.mix(text, 0.15).hex()),
         ("--text", text.hex()),
         ("--muted", muted.hex()),
-        ("--honey", primary.hex()),
+        ("--honey", accent.hex()),
         ("--honey-soft", honey_soft.hex()),
         ("--honey-soft-text", honey_soft_text.hex()),
         ("--honey-text", honey_text.hex()),
-        ("--honey-ink", ink_for(primary).hex()),
+        ("--honey-ink", ink_for(accent).hex()),
         ("--danger", danger.hex()),
+        ("--danger-ink", ink_for(danger).hex()),
         ("--danger-surface", page.mix(danger, 0.14).hex()),
         ("--scrollbar", page.mix(text, 0.2).hex()),
         ("--scrollbar-hover", page.mix(text, 0.32).hex()),
-        ("--focus", until_readable(primary, text, &[page]).hex()),
+        ("--focus", until_readable(accent, text, &[page]).hex()),
         ("--scheme", (if light { "light" } else { "dark" }).to_string()),
     ])
 }
 
+/// A known preset, or colours that all look like `#rrggbb` (sidebar may be blank).
+pub fn is_valid(theme: &Theme) -> bool {
+    match theme {
+        Theme::Preset { id } => PRESETS.iter().any(|(pid, ..)| pid == id),
+        Theme::Custom { primary, secondary, tertiary } => {
+            Rgb::parse(primary).is_some()
+                && Rgb::parse(secondary).is_some()
+                && tertiary.as_deref().is_none_or(|t| t.is_empty() || Rgb::parse(t).is_some())
+        }
+    }
+}
+
 /// Every colour a window needs for `theme`. Anything unknown or malformed gives Cream.
 pub fn tokens(theme: &Theme) -> Tokens {
+    if !is_valid(theme) {
+        return cream();
+    }
     match theme {
         Theme::Preset { id } => match id.as_str() {
             "cream" => cream(),
@@ -300,7 +337,7 @@ mod tests {
 
     #[test]
     fn custom_text_is_readable_on_every_surface() {
-        for secondary in ["#ffffff", "#000000", "#f4e7d0", "#1e3a5f", "#7f7f7f"] {
+        for secondary in ["#ffffff", "#000000", "#f4e7d0", "#1e3a5f", "#7f7f7f", "#777777", "#737373", "#707070"] {
             for primary in ["#ff0000", "#ffff00", "#000080", "#7f7f7f"] {
                 for tertiary in [None, Some("#ff00ff"), Some("#101010")] {
                     let t = tokens(&custom(primary, secondary, tertiary));
@@ -316,6 +353,7 @@ mod tests {
                         assert!(c >= 4.5, "--honey-text on {surface}: {c:.2} ({ctx})");
                     }
                     assert!(contrast(rgb(&t, "--honey-ink"), rgb(&t, "--honey")) >= 4.5, "on-accent text ({ctx})");
+                    assert!(contrast(rgb(&t, "--danger-ink"), rgb(&t, "--danger")) >= 4.5, "on-danger text ({ctx})");
                     assert!(contrast(rgb(&t, "--honey-soft-text"), rgb(&t, "--honey-soft")) >= 4.5, "active nav ({ctx})");
                 }
             }
@@ -332,7 +370,7 @@ mod tests {
                     assert!(c >= 4.5, "{}: {fg} on {surface}: {c:.2}", p.id);
                 }
             }
-            for (fg, bg) in [("--honey-text", "--ink"), ("--honey-ink", "--honey"), ("--honey-soft-text", "--honey-soft")] {
+            for (fg, bg) in [("--honey-text", "--ink"), ("--honey-ink", "--honey"), ("--honey-soft-text", "--honey-soft"), ("--danger-ink", "--danger")] {
                 let c = contrast(rgb(&t, fg), rgb(&t, bg));
                 assert!(c >= 4.5, "{}: {fg} on {bg}: {c:.2}", p.id);
             }
@@ -346,6 +384,29 @@ mod tests {
             assert_ne!(t.get("--surface"), t.get("--ink"), "{secondary}");
             assert_ne!(t.get("--line"), t.get("--ink"), "{secondary}");
         }
+    }
+
+    #[test]
+    fn an_accent_the_same_as_the_page_still_shows() {
+        for c in ["#f4e7d0", "#1e3a5f", "#777777"] {
+            let t = tokens(&custom(c, c, None));
+            assert!(contrast(rgb(&t, "--honey"), rgb(&t, "--ink")) >= 1.8, "{c}");
+            assert_ne!(t.get("--honey-soft"), t.get("--ink"), "{c}");
+        }
+    }
+
+    #[test]
+    fn a_readable_sidebar_pick_is_kept() {
+        let t = tokens(&custom("#c47f17", "#f4e7d0", Some("#c9b48c")));
+        assert_eq!(t.get("--sidebar"), Some("#c9b48c"));
+    }
+
+    #[test]
+    fn validity() {
+        assert!(is_valid(&Theme::default()));
+        assert!(is_valid(&custom("#ff0000", "#ffffff", None)));
+        assert!(!is_valid(&custom("#fff", "#ffffff", None)));
+        assert!(!is_valid(&Theme::Preset { id: "nope".into() }));
     }
 
     #[test]

@@ -3,7 +3,7 @@ import ReactDOM from "react-dom/client";
 import { followTheme } from "./lib/theme";
 import App from "./App";
 
-followTheme();
+followTheme({ show: true });
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

@@ -37,8 +37,12 @@ export function Appearance() {
   }, []);
 
   async function choose(theme: Theme) {
+    window.clearTimeout(pending.current);
     try {
-      setState(await themes.set(theme));
+      const next = await themes.set(theme);
+      setState(next);
+      // Custom starts from whichever ready-made theme was picked last.
+      if (next.theme.kind === "preset") setCustom(customFrom(next));
       setError(null);
     } catch (e) {
       setError(String(e));
@@ -51,12 +55,14 @@ export function Appearance() {
     const next = { ...custom, ...change };
     setCustom(next);
     window.clearTimeout(pending.current);
-    pending.current = window.setTimeout(() => choose(next), 120);
+    pending.current = window.setTimeout(() => void choose(next), 120);
   }
 
   if (!state || !custom) return error ? <p className="form-error">{error}</p> : null;
 
   const current = state.theme;
+  // The sidebar colour Auto worked out, to show while Auto is on and to start from when it's off.
+  const derivedSidebar = state.tokens.find(([n]) => n === "--sidebar")?.[1] ?? custom.secondary;
   const isPreset = (p: PresetInfo) => current.kind === "preset" && current.id === p.id;
 
   return (
@@ -106,7 +112,7 @@ export function Appearance() {
             <input
               type="color"
               aria-label="Sidebar colour"
-              value={custom.tertiary ?? custom.secondary}
+              value={custom.tertiary ?? derivedSidebar}
               disabled={custom.tertiary === null}
               onChange={(e) => editCustom({ tertiary: e.target.value })}
             />
@@ -116,7 +122,7 @@ export function Appearance() {
                 <input
                   type="checkbox"
                   checked={custom.tertiary === null}
-                  onChange={(e) => editCustom({ tertiary: e.target.checked ? null : custom.secondary })}
+                  onChange={(e) => editCustom({ tertiary: e.target.checked ? null : derivedSidebar })}
                 />
                 Auto
               </label>

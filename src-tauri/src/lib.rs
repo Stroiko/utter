@@ -42,11 +42,18 @@ pub fn run() {
             app.manage(AppErrors::default());
             let store = Arc::new(open_store(&handle));
             // The main window starts hidden so neither its Windows border nor the wrong theme
-            // colour ever paints; show it once both are set.
+            // colour ever paints. The page shows it once the theme's colours are applied; this
+            // timer is the fallback if that never happens.
             if let Some(main) = app.get_webview_window("main") {
                 window_frame::hide_border(&main, theme::page_color(&store.theme()));
                 apply_window_theme(&handle, &store.theme());
-                main.show()?;
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(2500));
+                    if !main.is_visible().unwrap_or(true) {
+                        log::warn!("window: page didn't show itself; showing it anyway");
+                        let _ = main.show();
+                    }
+                });
             }
             app.manage(store.clone());
             let (work_tx, work_rx) = mpsc::channel::<Work>();
