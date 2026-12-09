@@ -50,6 +50,15 @@ export function Settings() {
     }
   }
 
+  async function setRemoveFillers(on: boolean) {
+    try {
+      setSettings(await api.setRemoveFillers(on));
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   async function setLearnCorrections(on: boolean) {
     try {
       setSettings(await api.setLearnCorrections(on));
@@ -70,6 +79,24 @@ export function Settings() {
       <Appearance />
 
       <Formatting />
+      <div className="setting">
+        <div>
+          <label htmlFor="remove-fillers" className="setting-name">
+            Remove filler words
+          </label>
+          <p className="setting-help">Takes out "um", "uh" and "hmm". Works without smart formatting.</p>
+        </div>
+        <button
+          id="remove-fillers"
+          role="switch"
+          aria-checked={settings?.remove_fillers ?? false}
+          className="switch"
+          disabled={!settings}
+          onClick={() => settings && setRemoveFillers(!settings.remove_fillers)}
+        >
+          <span className="switch-knob" />
+        </button>
+      </div>
 
       <h2 className="settings-section">Microphone</h2>
       <div className="setting">
