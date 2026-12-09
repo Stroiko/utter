@@ -12,6 +12,7 @@ pub mod insights;
 pub mod hotkey;
 pub mod paste;
 pub mod pipeline;
+pub mod snippets;
 pub mod store;
 pub mod theme;
 pub mod window_frame;
