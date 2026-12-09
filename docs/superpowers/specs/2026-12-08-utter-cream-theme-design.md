@@ -5,7 +5,7 @@ dark one. A theme picker (anyone chooses their own theme) follows as a separate 
 
 **Approved palette (mockup reviewed 2026-12-08, "warmer cream"):**
 page `#F4E7D0`, sidebar `#EBDABD`, cards/inputs/dialogs `#FAF1E1`, hairlines `#E0CCAA`,
-text `#30261A`, muted text `#806B4F`, honey accent `#C47F17`, soft honey (active nav) `#EDD3A2`,
+text `#30261A`, muted text `#6E5A3E` (darkened from the mockup's #806B4F to pass AA on the sidebar), honey accent `#C47F17`, soft honey (active nav) `#EDD3A2`,
 text on honey `#3A2405`.
 
 **Approaches**

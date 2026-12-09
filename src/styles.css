@@ -1,12 +1,17 @@
 :root {
-  --ink: #191723;
-  --surface: #211e2c;
-  --line: #322e42;
-  --text: #ede9f5;
-  --muted: #9a94ad;
-  --honey: #f0b44c;
-  --honey-ink: #2a1d05;
-  --danger: #ff8f8f;
+  /* Warm cream (the default theme). */
+  --ink: #f4e7d0; /* page background */
+  --sidebar: #ebdabd;
+  --surface: #faf1e1; /* cards, inputs, dialogs */
+  --line: #e0ccaa;
+  --text: #30261a;
+  --muted: #6e5a3e;
+  --honey: #c47f17;
+  --honey-soft: #edd3a2;
+  --honey-text: #8a5608; /* honey as text: readable on cream */
+  --honey-ink: #3a2405;
+  --danger: #b3261e;
+  --danger-surface: #f8e0da;
 
   --step--1: 13px;
   --step-0: 15px;
@@ -14,7 +19,7 @@
   --step-3: 30px;
   --step-5: 46px;
 
-  color-scheme: dark;
+  color-scheme: light;
   font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   font-size: var(--step-0);
   line-height: 1.5;
@@ -66,7 +71,7 @@ input {
   flex-direction: column;
   gap: 24px;
   padding: 0 14px 18px;
-  background: var(--surface);
+  background: var(--sidebar);
   border-right: 1px solid var(--line);
 }
 
@@ -137,8 +142,9 @@ input {
 }
 
 .nav-item[aria-current="page"] {
-  color: var(--text);
-  background: var(--line);
+  color: var(--honey-ink);
+  background: var(--honey-soft);
+  font-weight: 600;
 }
 
 .sidebar-foot {
@@ -391,8 +397,8 @@ input {
 }
 
 .btn-danger {
-  background: #5b3440;
-  color: var(--text);
+  background: var(--danger);
+  color: #fff;
 }
 
 /* Home */
@@ -507,7 +513,7 @@ input {
 
 .tag-honey {
   border-color: var(--honey);
-  color: var(--honey);
+  color: var(--honey-text);
 }
 
 .entry-actions {
@@ -563,7 +569,7 @@ input {
 
 .entry-notice {
   margin: 8px 0 0;
-  color: var(--honey);
+  color: var(--honey-text);
   font-size: var(--step--1);
 }
 
@@ -580,7 +586,7 @@ input {
 }
 
 .retry-label {
-  color: var(--honey);
+  color: var(--honey-text);
   font-weight: 600;
 }
 
@@ -720,7 +726,7 @@ input {
 }
 
 .dialog::backdrop {
-  background: rgb(10 9 15 / 0.6);
+  background: rgb(48 38 26 / 0.35);
 }
 
 .dialog h2 {
@@ -773,9 +779,9 @@ input {
   max-width: 640px;
   margin-bottom: 28px;
   padding: 12px 14px;
-  border: 1px solid #5b3440;
+  border: 1px solid var(--danger);
   border-radius: 10px;
-  background: #2b1d26;
+  background: var(--danger-surface);
   color: var(--text);
 }
 
@@ -881,7 +887,7 @@ body.suggest-body #root {
 }
 
 .suggest-title strong {
-  color: var(--honey);
+  color: var(--honey-text);
 }
 
 .suggest-detail {
@@ -934,15 +940,16 @@ body.indicator-body #root {
   gap: 4px;
   height: 100%;
   border-radius: 999px;
+  /* Fixed dark look whatever the theme: it floats over other apps. */
   background: rgba(25, 23, 35, 0.92);
-  border: 1px solid var(--line);
+  border: 1px solid #322e42;
 }
 
 .indicator-bar {
   width: 4px;
   height: 18px;
   border-radius: 2px;
-  background: var(--honey);
+  background: #f0b44c;
   transform-origin: center;
   transition: transform 60ms linear;
 }
@@ -951,7 +958,7 @@ body.indicator-body #root {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--honey);
+  background: #f0b44c;
   animation: indicator-pulse 0.9s ease-in-out infinite;
 }
 
