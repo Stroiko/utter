@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Appearance } from "../components/Appearance";
+import { Shortcuts } from "../components/Shortcuts";
 import { Formatting } from "../components/Formatting";
 import { mics as micApi, settings as api, type Mics, type Settings as SettingsData } from "../lib/api";
 
@@ -63,6 +64,8 @@ export function Settings() {
       <header className="page-head">
         <h1>Settings</h1>
       </header>
+
+      <Shortcuts />
 
       <Appearance />
 
@@ -175,7 +178,7 @@ export function Settings() {
         </p>
       )}
 
-      <p className="coming">Hotkeys and start with Windows are coming in a later build.</p>
+      <p className="coming">Start with Windows is coming in a later build.</p>
     </section>
   );
 }

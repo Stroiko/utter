@@ -294,3 +294,35 @@ export const copyCards = {
 export function onCopyCard(handler: (c: CopyCardData) => void): Promise<UnlistenFn> {
   return listen<CopyCardData>("utter://copy-card", (e) => handler(e.payload));
 }
+
+export type ShortcutId = "push_to_talk" | "hands_free" | "paste_last";
+
+export interface ShortcutInfo {
+  id: ShortcutId;
+  name: string;
+  /** Key names, e.g. ["Ctrl", "Win"] */
+  keys: string[];
+  is_default: boolean;
+}
+
+export interface CaptureResult {
+  status: "saved" | "refused" | "cancelled";
+  /** Why a shortcut was refused */
+  message: string | null;
+  /** The keys that were pressed */
+  keys: string[];
+  shortcuts: ShortcutInfo[];
+}
+
+export const shortcuts = {
+  get: () => invoke<ShortcutInfo[]>("shortcuts_get"),
+  /** Waits until the user presses and lets go of the new keys (or cancels). */
+  capture: (id: ShortcutId) => invoke<CaptureResult>("shortcut_capture", { id }),
+  cancelCapture: () => invoke<void>("shortcut_capture_cancel"),
+  reset: (id: ShortcutId) => invoke<ShortcutInfo[]>("shortcut_reset", { id }),
+};
+
+/** The keys held so far while recording a new shortcut. */
+export function onShortcutKeys(handler: (keys: string[]) => void): Promise<UnlistenFn> {
+  return listen<string[]>("utter://shortcut-keys", (e) => handler(e.payload));
+}

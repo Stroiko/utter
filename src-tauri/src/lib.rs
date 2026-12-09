@@ -43,6 +43,10 @@ pub fn run() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,transcribe_cpp=error")).init();
 
     tauri::Builder::default()
+        // Utter uses no raw device events. Left on (tao's default), Windows stops calling Utter's
+        // own keyboard hook while an Utter window has focus, so no shortcut works there and the
+        // Shortcuts dialog never hears the keys it's recording.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         .setup(|app| {
             let handle = app.handle().clone();
             app.manage(AppErrors::default());
@@ -134,6 +138,10 @@ pub fn run() {
             commands::formatting_remove,
             commands::style_get,
             commands::style_set,
+            commands::shortcuts_get,
+            commands::shortcut_capture,
+            commands::shortcut_capture_cancel,
+            commands::shortcut_reset,
             commands::copy_card_current,
             commands::copy_card_copy,
             commands::copy_card_close,
@@ -219,8 +227,8 @@ fn dictation_loop(
             }
         }
     })?;
-    hotkey::spawn_hook(hotkey_tx, test_audio.is_some())?;
-    log::info!("ready in {} ms; hold Ctrl+Win to dictate", t0.elapsed().as_millis());
+    hotkey::spawn_hook(hotkey_tx, store.shortcuts(), test_audio.is_some())?;
+    log::info!("ready in {} ms; hold {} to dictate", t0.elapsed().as_millis(), store.shortcuts().push_to_talk.labels().join("+"));
 
     let audio_dir = audio_dir();
     // Purge runs only on this thread, the only one that records (see history::purge_audio).
@@ -281,7 +289,9 @@ fn dictation_loop(
                     watch_for_corrections(&watcher, entry.as_ref(), r);
                 }
             }
-            ChordOutput::InjectMaskKey => {}
+            ChordOutput::LockHandsFree => {}
+            ChordOutput::PasteLast => paste_last(&app, &store, &mut dictation, event.foreground),
+            ChordOutput::InjectMaskKey | ChordOutput::CaptureUpdate(_) | ChordOutput::CaptureDone(_) | ChordOutput::CaptureCancelled => {}
         }
     }
 }
@@ -299,6 +309,38 @@ fn dictionary_words(store: &Store) -> Vec<String> {
             log::error!("reading dictionary failed ({e:#}); dictating without it");
             Vec::new()
         }
+    }
+}
+
+/// Paste last transcript: the most recent dictation again (the user's fixed version if they edited
+/// it), into the app in front. No text box there: the copy card.
+fn paste_last<R: audio::Recorder, T: asr::Transcriber, P: paste::Paster>(
+    app: &AppHandle,
+    store: &Store,
+    dictation: &mut Dictation<R, T, P>,
+    window: isize,
+) {
+    let last = match store.history(None, 1) {
+        Ok(mut h) if !h.is_empty() => h.remove(0),
+        Ok(_) => {
+            log::info!("paste last: no dictations yet");
+            return;
+        }
+        Err(e) => {
+            log::error!("paste last: reading history failed: {e:#}");
+            return;
+        }
+    };
+    let text = last.corrected.unwrap_or(last.text);
+    let target = Target { process_name: foreground::process_name_of(window), window };
+    match dictation.paste_text(&text, &target) {
+        Ok(outcome) => {
+            log::info!("paste last: {outcome:?}");
+            if let Some(reason) = copy_card::Reason::for_outcome(outcome) {
+                copy_card::show(app, &text, reason);
+            }
+        }
+        Err(e) => log::warn!("paste last: {e:#}"),
     }
 }
 
