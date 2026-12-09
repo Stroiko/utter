@@ -513,3 +513,23 @@ mod tests {
         assert!(!view.formatted);
     }
 }
+
+// ---- Start with Windows ----
+
+/// Is Utter set to start when the user signs in to Windows? Read from Windows, not a saved copy.
+#[tauri::command]
+pub fn autostart_get() -> Result<bool, String> {
+    use crate::autostart::Launcher;
+    crate::autostart::RunKey::for_this_exe().and_then(|k| k.is_enabled()).map_err(err)
+}
+
+#[tauri::command]
+pub fn autostart_set(on: bool) -> Result<bool, String> {
+    crate::autostart::RunKey::for_this_exe().and_then(|k| crate::autostart::set(&k, on)).map_err(err)
+}
+
+/// Did Windows start Utter at sign-in? The window then opens minimized.
+#[tauri::command]
+pub fn launched_at_login(login: State<crate::autostart::LoginLaunch>) -> bool {
+    login.0
+}

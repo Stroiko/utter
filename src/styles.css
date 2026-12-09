@@ -746,12 +746,6 @@ input {
   background: var(--honey-ink);
 }
 
-.coming {
-  margin-top: 32px;
-  color: var(--muted);
-  font-size: var(--step--1);
-}
-
 /* Dialog */
 
 .dialog {

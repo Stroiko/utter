@@ -39,6 +39,11 @@
     ],
     "resources": {
       "binaries/llama/*": "llama/"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "./windows/hooks.nsh"
+      }
     }
   }
 }

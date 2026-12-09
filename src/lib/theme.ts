@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { onThemeChanged, themes, type ThemeTokens } from "./api";
+import { autostart, onThemeChanged, themes, type ThemeTokens } from "./api";
 
 /** Sets the theme's colours on this window. styles.css keeps Cream as the fallback. */
 export function applyTokens(tokens: ThemeTokens) {
@@ -17,7 +17,14 @@ export function followTheme({ show = false }: { show?: boolean } = {}) {
     .then((s) => applyTokens(s.tokens))
     .catch(() => {})
     .finally(() => {
-      if (show) requestAnimationFrame(() => getCurrentWindow().show().catch(() => {}));
+      if (show) requestAnimationFrame(() => void reveal());
     });
   onThemeChanged(applyTokens).catch(() => {});
+}
+
+/** Shows the main window. Started by Windows at sign-in, it opens minimized to the taskbar. */
+async function reveal() {
+  const win = getCurrentWindow();
+  if (await autostart.launchedAtLogin().catch(() => false)) await win.minimize().catch(() => {});
+  await win.show().catch(() => {});
 }

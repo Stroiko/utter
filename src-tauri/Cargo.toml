@@ -34,6 +34,8 @@ env_logger = "0.11.12"
 transcribe-cpp = { version = "0.6.0", default-features = false }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 hound = "3.5.1"
+tauri-plugin-single-instance = "2"
+auto-launch = "0.6"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

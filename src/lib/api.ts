@@ -154,6 +154,14 @@ export const settings = {
   setShowIndicator: (on: boolean) => invoke<Settings>("settings_set_show_indicator", { on }),
 };
 
+/** Start with Windows. On by default. Each call returns whether it's on now. */
+export const autostart = {
+  get: () => invoke<boolean>("autostart_get"),
+  set: (on: boolean) => invoke<boolean>("autostart_set", { on }),
+  /** Did Windows start Utter at sign-in? */
+  launchedAtLogin: () => invoke<boolean>("launched_at_login"),
+};
+
 /** A word the user fixed after a paste, checked against the audio. */
 export interface Suggestion {
   id: number;

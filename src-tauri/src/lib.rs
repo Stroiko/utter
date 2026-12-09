@@ -1,3 +1,4 @@
+pub mod autostart;
 pub mod asr;
 pub mod audio;
 pub mod commands;
@@ -47,10 +48,25 @@ pub fn run() {
         // own keyboard hook while an Utter window has focus, so no shortcut works there and the
         // Shortcuts dialog never hears the keys it's recording.
         .device_event_filter(tauri::DeviceEventFilter::Always)
+        // One Utter at a time (two would both hook the keyboard). Opening it again brings the
+        // running one's window forward. Registered first, as the plugin requires.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.unminimize();
+                let _ = main.show();
+                let _ = main.set_focus();
+            }
+        }))
         .setup(|app| {
             let handle = app.handle().clone();
             app.manage(AppErrors::default());
             let store = Arc::new(open_store(&handle));
+            let at_login = autostart::launched_at_login(std::env::args());
+            app.manage(autostart::LoginLaunch(at_login));
+            // Start with Windows is on by default. A failure only costs the default; Settings can still turn it on.
+            if let Err(e) = autostart::RunKey::for_this_exe().and_then(|key| autostart::apply_default(&store, &key, cfg!(not(debug_assertions)))) {
+                log::warn!("autostart: couldn't turn on by default: {e:#}");
+            }
             // The main window starts hidden so neither its Windows border nor the wrong theme
             // colour ever paints. The page shows it once the theme's colours are applied; this
             // timer is the fallback if that never happens.
@@ -61,6 +77,9 @@ pub fn run() {
                     std::thread::sleep(std::time::Duration::from_millis(2500));
                     if !main.is_visible().unwrap_or(true) {
                         log::warn!("window: page didn't show itself; showing it anyway");
+                        if at_login {
+                            let _ = main.minimize();
+                        }
                         let _ = main.show();
                     }
                 });
@@ -128,6 +147,9 @@ pub fn run() {
             commands::settings_set_learn_corrections,
             commands::settings_set_mic,
             commands::settings_set_show_indicator,
+            commands::autostart_get,
+            commands::autostart_set,
+            commands::launched_at_login,
             commands::mic_list,
             commands::theme_get,
             commands::theme_set,
