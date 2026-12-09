@@ -234,3 +234,63 @@ export const themes = {
 export function onThemeChanged(handler: (tokens: ThemeTokens) => void): Promise<UnlistenFn> {
   return listen<ThemeTokens>("utter://theme", (e) => handler(e.payload));
 }
+
+/** Smart formatting's model: missing, downloading, ready, starting, running, or an error. */
+export type FormattingModel =
+  | { kind: "missing" }
+  | { kind: "downloading"; done: number; total: number }
+  | { kind: "ready" }
+  | { kind: "starting" }
+  | { kind: "running" }
+  | { kind: "error"; message: string; model_present: boolean };
+
+export interface FormattingStatus {
+  enabled: boolean;
+  /** The model can be downloaded (false until the release is published). */
+  published: boolean;
+  model: FormattingModel;
+  size_bytes: number;
+}
+
+export const formatting = {
+  status: () => invoke<FormattingStatus>("formatting_status"),
+  setEnabled: (on: boolean) => invoke<FormattingStatus>("formatting_set_enabled", { on }),
+  download: () => invoke<FormattingStatus>("formatting_download"),
+  cancelDownload: () => invoke<void>("formatting_cancel_download"),
+  remove: () => invoke<FormattingStatus>("formatting_remove"),
+};
+
+export function onFormattingStatus(handler: (s: FormattingStatus) => void): Promise<UnlistenFn> {
+  return listen<FormattingStatus>("utter://formatting", (e) => handler(e.payload));
+}
+
+/** The kind of app the text goes into. */
+export type StyleCategory = "personal" | "work" | "email" | "other";
+
+/** very_casual is only allowed for personal. */
+export type Tone = "formal" | "casual" | "very_casual" | "excited";
+
+export type Styles = Record<StyleCategory, Tone>;
+
+export const style = {
+  get: () => invoke<Styles>("style_get"),
+  set: (category: StyleCategory, tone: Tone) => invoke<Styles>("style_set", { category, tone }),
+};
+
+/** A dictation that couldn't be pasted, shown on the copy card. */
+export interface CopyCardData {
+  id: number;
+  text: string;
+  /** no_text_field: nothing was pasted. on_clipboard: it's already on the clipboard. */
+  reason: "no_text_field" | "on_clipboard";
+}
+
+export const copyCards = {
+  current: () => invoke<CopyCardData | null>("copy_card_current"),
+  copy: (id: number) => invoke<void>("copy_card_copy", { id }),
+  close: (id: number) => invoke<void>("copy_card_close", { id }),
+};
+
+export function onCopyCard(handler: (c: CopyCardData) => void): Promise<UnlistenFn> {
+  return listen<CopyCardData>("utter://copy-card", (e) => handler(e.payload));
+}

@@ -251,6 +251,77 @@ pub fn theme_set(app: AppHandle, db: Db, theme: crate::theme::Theme) -> Result<T
     Ok(state)
 }
 
+type Formatting<'a> = State<'a, Arc<crate::formatting::manager::FormattingManager>>;
+
+#[tauri::command(async)]
+pub fn formatting_status(fm: Formatting) -> crate::formatting::manager::FormattingStatus {
+    fm.status()
+}
+
+/// Turning it on starts the model (if downloaded) in the background; off stops it.
+#[tauri::command(async)]
+pub fn formatting_set_enabled(fm: Formatting, on: bool) -> Result<crate::formatting::manager::FormattingStatus, String> {
+    fm.inner().set_enabled(on).map_err(err)?;
+    Ok(fm.status())
+}
+
+/// Starts downloading the model; progress arrives as utter://formatting events.
+#[tauri::command(async)]
+pub fn formatting_download(fm: Formatting) -> crate::formatting::manager::FormattingStatus {
+    fm.inner().start_download();
+    fm.status()
+}
+
+#[tauri::command(async)]
+pub fn formatting_cancel_download(fm: Formatting) {
+    fm.cancel_download();
+}
+
+/// Stops the model and deletes the downloaded file.
+#[tauri::command(async)]
+pub fn formatting_remove(fm: Formatting) -> crate::formatting::manager::FormattingStatus {
+    fm.inner().remove_model();
+    fm.status()
+}
+
+// ---- Style ----
+
+#[tauri::command]
+pub fn style_get(db: Db) -> crate::style::Styles {
+    db.styles()
+}
+
+/// Sets the tone for one kind of app. Applies from the next dictation.
+#[tauri::command]
+pub fn style_set(db: Db, category: crate::style::Category, tone: crate::style::Tone) -> Result<crate::style::Styles, String> {
+    let mut styles = db.styles();
+    styles.set(category, tone).map_err(err)?;
+    db.set_styles(&styles).map_err(err)?;
+    log::info!("style: {category:?} set to {tone:?}");
+    Ok(styles)
+}
+
+// ---- Copy card (a dictation that couldn't be pasted) ----
+
+#[tauri::command]
+pub fn copy_card_current(cards: State<crate::copy_card::CopyCards>) -> Option<crate::copy_card::Card> {
+    cards.showing()
+}
+
+/// Copies the card's text to the clipboard. The card stays up; the page hides it after a moment.
+#[tauri::command]
+pub fn copy_card_copy(cards: State<crate::copy_card::CopyCards>, id: u64) -> Result<(), String> {
+    let text = cards.text_of(id).ok_or("That dictation is no longer showing")?;
+    crate::copy_card::copy_to_clipboard(&text).map_err(err)
+}
+
+#[tauri::command]
+pub fn copy_card_close(app: AppHandle, cards: State<crate::copy_card::CopyCards>, id: u64) {
+    if cards.close(id) {
+        crate::copy_card::hide(&app);
+    }
+}
+
 // ---- Snippets ----
 
 const PREVIEW_LEN: usize = 120;

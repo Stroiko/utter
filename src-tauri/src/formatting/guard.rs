@@ -1,0 +1,227 @@
+//! The safety check on the cleanup model's output. The model may add punctuation, quotation marks,
+//! capitals and list layout. It may remove words only in two cases: spoken list cues ("item one
+//! is", "first") when the output really is a list, and a self-correction ("2, actually 3"), where
+//! one short run of words ending in the correction cue goes. Anything else means it reworded the
+//! dictation, and Utter pastes the transcript instead.
+
+/// Words a spoken list cue is made of.
+const LIST_CUE_WORDS: &[&str] = &[
+    "item", "number", "point", "step", "is", "are", "and", "then", "next", "also", "finally", "lastly", "first",
+    "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "firstly", "secondly",
+    "thirdly", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+];
+/// Phrases that mark a self-correction, as word sequences.
+const CORRECTION_CUES: &[&[&str]] = &[
+    &["actually"], &["no"], &["i", "mean"], &["sorry"], &["wait"], &["or", "rather"], &["scratch", "that"],
+    &["make", "it"], &["make", "that"],
+];
+/// The longest self-correction that may be removed, cue included.
+const MAX_CORRECTION_DROP: usize = 8;
+
+/// A leading list marker: "1." "1)" "-" "*" "•", followed by a space.
+fn strip_marker(line: &str) -> (&str, bool) {
+    let t = line.trim_start();
+    let digits = t.chars().take_while(char::is_ascii_digit).count();
+    if digits > 0 {
+        let rest = &t[digits..];
+        if let Some(r) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
+            return (r, true);
+        }
+    }
+    for m in ["- ", "* ", "\u{2022} "] {
+        if let Some(r) = t.strip_prefix(m) {
+            return (r, true);
+        }
+    }
+    (line, false)
+}
+
+/// Lowercase words, each flagged when it starts a sentence, ignoring punctuation and list markers
+/// ("don't" stays one word).
+fn words_with_starts(text: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let (line, _) = strip_marker(line);
+        let mut sentence_start = true; // each line starts afresh
+        let mut cur = String::new();
+        let mut cur_start = false;
+        let chars: Vec<char> = line.chars().map(|c| if c == '\u{2019}' || c == '\u{2018}' { '\'' } else { c }).collect();
+        for (i, &c) in chars.iter().enumerate() {
+            let inner_apostrophe = c == '\'' && !cur.is_empty() && chars.get(i + 1).is_some_and(|n| n.is_alphanumeric());
+            if c.is_alphanumeric() || inner_apostrophe {
+                if cur.is_empty() {
+                    cur_start = sentence_start;
+                    sentence_start = false;
+                }
+                cur.extend(c.to_lowercase());
+            } else {
+                if !cur.is_empty() {
+                    out.push((std::mem::take(&mut cur), cur_start));
+                }
+                if matches!(c, '.' | '!' | '?') {
+                    sentence_start = true;
+                }
+            }
+        }
+        if !cur.is_empty() {
+            out.push((cur, cur_start));
+        }
+    }
+    out
+}
+
+/// Lowercase words, ignoring punctuation and list markers ("don't" stays one word).
+pub fn words(text: &str) -> Vec<String> {
+    words_with_starts(text).into_iter().map(|(w, _)| w).collect()
+}
+
+/// Indexes (into `words(text)`) of the first word of each list line.
+fn list_item_starts(text: &str) -> Vec<usize> {
+    let (mut starts, mut n) = (Vec::new(), 0);
+    for line in text.lines() {
+        let (rest, marker) = strip_marker(line);
+        let count = words(rest).len();
+        if marker && count > 0 {
+            starts.push(n);
+        }
+        n += count;
+    }
+    starts
+}
+
+/// The output is the input with only spoken list cues removed, each sitting just before a list
+/// item ("item two is milk" -> "2. Milk"), never inside one ("buy two cartons").
+fn is_spoken_list(input: &[String], output: &[String], output_text: &str) -> bool {
+    let starts = list_item_starts(output_text);
+    if starts.len() < 2 || input.len() <= output.len() {
+        return false;
+    }
+    // Try every way of pairing the words up ("Third, third party" can drop either "third"), with a
+    // table so it stays fast: can[i][j] = input[i..] can become output[j..].
+    let (n, m) = (input.len(), output.len());
+    let mut can = vec![vec![false; m + 1]; n + 1];
+    can[n][m] = true;
+    for i in (0..n).rev() {
+        for j in (0..=m).rev() {
+            let keep = j < m && input[i] == output[j] && can[i + 1][j + 1];
+            let drop = LIST_CUE_WORDS.contains(&input[i].as_str()) && starts.contains(&j) && can[i + 1][j];
+            can[i][j] = keep || drop;
+        }
+    }
+    can[0][0]
+}
+
+/// One run of at most `MAX_CORRECTION_DROP` words, ending in a correction cue, was cut from the
+/// middle of a sentence, with the corrected words after it ("meet at 2, actually 3"). A sentence
+/// that opens with "Sorry," or "Wait," isn't a correction.
+fn is_correction(input: &[(String, bool)], output: &[String]) -> bool {
+    let gone = input.len().saturating_sub(output.len());
+    if gone == 0 || gone > MAX_CORRECTION_DROP {
+        return false;
+    }
+    (0..=input.len() - gone).any(|start| {
+        let run: Vec<&str> = input[start..start + gone].iter().map(|(w, _)| w.as_str()).collect();
+        let mid_sentence = !input[start].1;
+        let words_after = start + gone < input.len();
+        let rest_matches = input[..start].iter().chain(&input[start + gone..]).map(|(w, _)| w).eq(output.iter());
+        mid_sentence
+            && words_after
+            && rest_matches
+            // A correction replaces something said before the cue: "2, actually" (not a lone "Actually,").
+            && CORRECTION_CUES.iter().any(|cue| run.len() > cue.len() && run[run.len() - cue.len()..].iter().copied().eq(cue.iter().copied()))
+    })
+}
+
+/// May Utter paste `output` in place of `input`?
+pub fn check(input: &str, output: &str) -> bool {
+    let wi = words_with_starts(input);
+    let plain: Vec<String> = wi.iter().map(|(w, _)| w.clone()).collect();
+    let wo = words(output);
+    if plain == wo {
+        return true;
+    }
+    is_spoken_list(&plain, &wo, output) || is_correction(&wi, &wo)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allows_quotes_and_punctuation() {
+        assert!(check("It contains is, is not.", "It contains \"is\", \"is not\"."));
+        assert!(check("She said this is great.", "She said, \"This is great.\""));
+        assert!(check("I don't know.", "I don\u{2019}t know."));
+    }
+
+    #[test]
+    fn allows_a_correction() {
+        assert!(check("Let's meet at 2, actually 3.", "Let's meet at 3."));
+        assert!(check("We land at 6, scratch that, 7.", "We land at 7."));
+        assert!(check("Send it to Tom, no, I mean Sarah.", "Send it to Sarah."));
+        assert!(check("Call me at noon, or actually make it one.", "Call me at one."));
+        assert!(check("The file is in the docs folder, wait, the assets folder.", "The file is in the assets folder."));
+    }
+
+    #[test]
+    fn allows_spoken_lists() {
+        assert!(check("Item one is eggs, item two is milk, item three is bread.", "1. Eggs\n2. Milk\n3. Bread"));
+        assert!(check("For the trip we need. First, sunscreen. Second, a first aid kit.", "For the trip we need:\n1. Sunscreen\n2. A first aid kit"));
+    }
+
+    #[test]
+    fn rejects_lost_words() {
+        assert!(!check("Reply with stop to unsubscribe.", "Stop to unsubscribe."));
+        assert!(!check("My manager told me take the day off.", "My manager told me to take the day off."));
+        assert!(!check("We need eggs and milk.", "We need eggs, milk and bread."));
+    }
+
+    #[test]
+    fn rejects_cue_word_drops_outside_lists() {
+        assert!(!check("We need eggs and milk.", "We need eggs milk."));
+    }
+
+    #[test]
+    fn rejects_drops_far_from_a_correction() {
+        assert!(!check("I have no idea why the build failed today.", "I have no idea."));
+        assert!(!check("Actually, the build failed today.", "The build failed today."));
+    }
+
+    #[test]
+    fn rejects_dropped_articles_in_lists() {
+        assert!(!check("Number one, budget review, number two, the launch date.", "1. Budget review\n2. Launch date"));
+    }
+
+    #[test]
+    fn list_words_may_only_go_where_an_item_starts() {
+        assert!(!check(
+            "Number one, buy two cartons of milk. Number two, call three suppliers.",
+            "1. Buy cartons of milk\n2. Call suppliers"
+        ));
+        assert!(!check("Step one is check the oven is off. Step two is leave.", "1. Check the oven off\n2. Leave"));
+        assert!(check("First, sunscreen, then a hat, and finally water.", "1. Sunscreen\n2. A hat\n3. Water"));
+        // An item that itself starts with a list word.
+        assert!(check(
+            "First, missing docs. Second, server downtime. Third, third party delay.",
+            "1. Missing docs\n2. Server downtime\n3. Third party delay"
+        ));
+        assert!(check(
+            "Item one is fast breaks, item two is defence, item three is three-point shots.",
+            "1. Fast breaks\n2. Defence\n3. Three-point shots"
+        ));
+    }
+
+    #[test]
+    fn ordinary_sorry_wait_no_are_not_corrections() {
+        assert!(!check("I'm sorry, I can't come tonight.", "I can't come tonight."));
+        assert!(!check("Please wait, the build is running.", "The build is running."));
+        assert!(!check("The answer is no. We'll decline.", "We'll decline."));
+        assert!(!check("Let's meet at 2, actually.", "Let's meet at."), "nothing after the cue");
+    }
+
+    #[test]
+    fn words_ignore_markers_and_punctuation() {
+        assert_eq!(words("1. Don't stop!\n- Go"), ["don't", "stop", "go"]);
+        assert_eq!(words("\"quoted\" 'word'"), ["quoted", "word"]);
+    }
+}

@@ -34,3 +34,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# llama.cpp server for smart formatting (scripts/fetch-llama.ps1)
+src-tauri/binaries/llama/

@@ -17,6 +17,11 @@ const SHIFT_INSERT_APPS: &[&str] = &[
     "alacritty.exe",
 ];
 
+/// Terminals and editors with built-in terminals, where a pasted line break can run a command.
+pub fn is_terminal(process_name: &str) -> bool {
+    SHIFT_INSERT_APPS.contains(&process_name.to_ascii_lowercase().as_str())
+}
+
 pub fn combo_for(process_name: &str) -> PasteCombo {
     let name = process_name.to_ascii_lowercase();
     if SHIFT_INSERT_APPS.contains(&name.as_str()) {

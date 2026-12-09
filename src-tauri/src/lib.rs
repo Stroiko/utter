@@ -1,11 +1,13 @@
 pub mod asr;
 pub mod audio;
 pub mod commands;
+pub mod copy_card;
 pub mod corrections;
 pub mod engine;
 pub mod errors;
 pub mod eval;
 pub mod foreground;
+pub mod formatting;
 pub mod history;
 pub mod indicator;
 pub mod insights;
@@ -14,6 +16,7 @@ pub mod paste;
 pub mod pipeline;
 pub mod snippets;
 pub mod store;
+pub mod style;
 pub mod theme;
 pub mod window_frame;
 
@@ -59,17 +62,31 @@ pub fn run() {
                 });
             }
             app.manage(store.clone());
+            // Smart formatting (optional cleanup model): off unless the user turned it on.
+            let events = handle.clone();
+            let formatting = formatting::manager::FormattingManager::new(
+                store.clone(),
+                formatting::client::server_exe(&app.path().resource_dir().unwrap_or_default()),
+                Box::new(move |status| {
+                    let _ = events.emit("utter://formatting", status);
+                }),
+            );
+            app.manage(formatting.clone());
+            formatting.resume();
+            let formatter = formatting.formatter();
             let (work_tx, work_rx) = mpsc::channel::<Work>();
             let engine = Engine::new(work_tx.clone());
             app.manage(engine.clone());
             let declined = Declined::default();
             app.manage(Suggestions::new(declined.clone()));
             corrections::suggest::create_window(&handle)?;
+            app.manage(copy_card::CopyCards::default());
+            copy_card::create_window(&handle)?;
             indicator::create_window(&handle)?;
             let prompt = handle.clone();
             let watcher = Watcher::spawn(engine, store.clone(), declined, Box::new(move |s| corrections::suggest::offer(&prompt, s)))?;
             std::thread::Builder::new().name("utter-dictation".into()).spawn(move || {
-                if let Err(e) = dictation_loop(handle.clone(), store, watcher, work_tx, work_rx) {
+                if let Err(e) = dictation_loop(handle.clone(), store, watcher, formatter, work_tx, work_rx) {
                     log::error!("dictation unavailable: {e:#}");
                     handle.state::<AppErrors>().report(&handle, ErrorKind::Dictation, format!("{e:#}"));
                 }
@@ -79,6 +96,9 @@ pub fn run() {
         // The prompt and indicator windows stay alive (hidden), so closing the main window must quit Utter.
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(fm) = window.app_handle().try_state::<Arc<formatting::manager::FormattingManager>>() {
+                    fm.shutdown();
+                }
                 window.app_handle().exit(0);
             }
         })
@@ -107,6 +127,16 @@ pub fn run() {
             commands::mic_list,
             commands::theme_get,
             commands::theme_set,
+            commands::formatting_status,
+            commands::formatting_set_enabled,
+            commands::formatting_download,
+            commands::formatting_cancel_download,
+            commands::formatting_remove,
+            commands::style_get,
+            commands::style_set,
+            commands::copy_card_current,
+            commands::copy_card_copy,
+            commands::copy_card_close,
             commands::suggestion_current,
             commands::suggestion_accept,
             commands::suggestion_dismiss
@@ -138,7 +168,14 @@ fn open_store(app: &AppHandle) -> Store {
 
 /// Owns the warm model and runs one dictation at a time, in the order hotkey events arrive.
 /// The keyboard hook is only installed once everything it drives is ready.
-fn dictation_loop(app: AppHandle, store: Arc<Store>, watcher: Watcher, work_tx: Sender<Work>, work: Receiver<Work>) -> anyhow::Result<()> {
+fn dictation_loop(
+    app: AppHandle,
+    store: Arc<Store>,
+    watcher: Watcher,
+    formatter: Box<dyn pipeline::Formatter>,
+    work_tx: Sender<Work>,
+    work: Receiver<Work>,
+) -> anyhow::Result<()> {
     let t0 = Instant::now();
     let transcriber = ParakeetTranscriber::load(&default_model_dir(), Device::Cpu)?;
     let mic_store = store.clone();
@@ -156,6 +193,10 @@ fn dictation_loop(app: AppHandle, store: Arc<Store>, watcher: Watcher, work_tx: 
         }
     };
     let indicator = indicator::Indicator::spawn(app.clone(), store.clone(), meter)?;
+    // COM for the paster's text box check (UI Automation).
+    if !corrections::uia::init_thread() {
+        log::warn!("dictation: COM init failed; pasting without a text box check");
+    }
     let mut dictation = Dictation::new(recorder, transcriber, paste::system_paster()?, MIN_PRESS);
     let events = app.clone();
     dictation.set_state_listener(Box::new(move |state| {
@@ -166,6 +207,9 @@ fn dictation_loop(app: AppHandle, store: Arc<Store>, watcher: Watcher, work_tx: 
     dictation.set_vocabulary_source(Box::new(move || dictionary_words(&vocab_store)));
     let snippet_store = store.clone();
     dictation.set_snippet_source(Box::new(move || saved_snippets(&snippet_store)));
+    dictation.set_formatter(formatter);
+    let style_store = store.clone();
+    dictation.set_styler(Box::new(move |text, target| styled(&style_store, text, target)));
 
     let (hotkey_tx, hotkey_rx) = mpsc::channel::<HotkeyEvent>();
     std::thread::Builder::new().name("utter-hotkey-forward".into()).spawn(move || {
@@ -222,13 +266,17 @@ fn dictation_loop(app: AppHandle, store: Arc<Store>, watcher: Watcher, work_tx: 
             ChordOutput::PttUp => {
                 if let Some(r) = dictation.on_ptt_up() {
                     log::info!(
-                        "dictated {} chars | audio {} ms | asr {} ms | release->paste {} ms | {}",
+                        "dictated {} chars | audio {} ms | asr {} ms | release->paste {} ms | {:?} | formatting {:?}",
                         r.text.chars().count(),
                         r.audio_ms,
                         r.asr_ms,
                         r.total_ms,
-                        if r.pasted { "pasted" } else { "left on clipboard" }
+                        r.paste,
+                        r.formatted
                     );
+                    if let Some(reason) = copy_card::Reason::for_outcome(r.paste) {
+                        copy_card::show(&app, &r.text, reason);
+                    }
                     let entry = record_history(&app, &store, &audio_dir, &r);
                     watch_for_corrections(&watcher, entry.as_ref(), r);
                 }
@@ -259,6 +307,17 @@ fn saved_snippets(store: &Store) -> Vec<Snippet> {
         log::error!("reading snippets failed ({e:#}); dictating without them");
         Vec::new()
     })
+}
+
+/// Applies the user's Style for the kind of app the text is going into.
+fn styled(store: &Store, text: &str, target: &Target) -> String {
+    let title = foreground::window_title(target.window);
+    let category = style::categorize(target.process_name.as_deref(), title.as_deref());
+    let tone = store.styles().tone(category);
+    if tone != style::Tone::Formal {
+        log::info!("style: {category:?} app, {tone:?}");
+    }
+    style::apply(text, tone, &dictionary_words(store))
 }
 
 /// Adds a finished dictation to history (after the paste, so it never delays it) and tells the UI.

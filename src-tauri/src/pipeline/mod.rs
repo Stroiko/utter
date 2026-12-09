@@ -45,14 +45,43 @@ pub struct DictationResult {
     pub asr_ms: u64,
     /// Key release → paste sent.
     pub total_ms: u64,
-    /// False when the transcript was left on the clipboard instead (focus moved, input blocked).
+    /// False when the transcript was left on the clipboard instead (focus moved, input blocked)
+    /// or there was no text box to paste into.
     pub pasted: bool,
+    /// What the paste did (`pasted` is `paste == Pasted`).
+    pub paste: PasteOutcome,
     /// Foreground process at key-down, e.g. "slack.exe".
     pub app: Option<String>,
     /// The window the text was pasted into (an HWND as an integer).
     pub window: isize,
     /// The recording, 16 kHz mono (saved to history only when the user turned audio saving on).
     pub samples: Vec<f32>,
+    /// What smart formatting did. `text` is what was actually pasted.
+    pub formatted: FormatOutcome,
+}
+
+/// Smart formatting (the optional cleanup model). `None` means unavailable, failed or too slow;
+/// the transcript is pasted as it is.
+pub trait Formatter: Send {
+    fn format(&mut self, text: &str) -> Option<String>;
+}
+
+/// Longer dictations than this aren't sent to the cleanup model (it was trained on short ones).
+pub const MAX_FORMAT_CHARS: usize = 1200;
+
+/// What smart formatting did with a dictation (for logs; never the text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatOutcome {
+    /// Smart formatting is off.
+    Off,
+    /// Not tried (terminal, too long) or the model gave no answer.
+    Skipped,
+    /// The model returned the text as it was.
+    Unchanged,
+    /// The model's version was pasted.
+    Applied,
+    /// The model changed the words; the transcript was pasted instead.
+    Rejected,
 }
 
 pub type StateListener = Box<dyn FnMut(&'static str) + Send>;
@@ -60,6 +89,9 @@ pub type StateListener = Box<dyn FnMut(&'static str) + Send>;
 pub type VocabularySource = Box<dyn FnMut() -> Vec<String> + Send>;
 /// Returns the user's snippets. Called once per dictation, at key release.
 pub type SnippetSource = Box<dyn FnMut() -> Vec<Snippet> + Send>;
+/// Applies the user's Style for the app the text is going into. Called once per dictation, after
+/// smart formatting and before the paste.
+pub type Styler = Box<dyn FnMut(&str, &Target) -> String + Send>;
 
 pub struct Dictation<R: Recorder, T: Transcriber, P: Paster> {
     recorder: R,
@@ -71,11 +103,13 @@ pub struct Dictation<R: Recorder, T: Transcriber, P: Paster> {
     listener: Option<StateListener>,
     vocabulary: Option<VocabularySource>,
     snippets: Option<SnippetSource>,
+    formatter: Option<Box<dyn Formatter>>,
+    styler: Option<Styler>,
 }
 
 impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
     pub fn new(recorder: R, transcriber: T, paster: P, min_press: Duration) -> Self {
-        Self { recorder, transcriber, paster, min_press, max_recording: MAX_RECORDING, state: State::Idle, listener: None, vocabulary: None, snippets: None }
+        Self { recorder, transcriber, paster, min_press, max_recording: MAX_RECORDING, state: State::Idle, listener: None, vocabulary: None, snippets: None, formatter: None, styler: None }
     }
 
     pub fn set_max_recording(&mut self, max: Duration) {
@@ -99,6 +133,30 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
 
     pub fn set_snippet_source(&mut self, source: SnippetSource) {
         self.snippets = Some(source);
+    }
+
+    pub fn set_formatter(&mut self, formatter: Box<dyn Formatter>) {
+        self.formatter = Some(formatter);
+    }
+
+    /// Runs smart formatting when it applies, returning the text to paste and what happened.
+    /// Terminals are skipped (a list would run as commands), and so are long dictations.
+    fn format(&mut self, text: String, target: &Target) -> (String, FormatOutcome) {
+        let Some(formatter) = self.formatter.as_mut() else { return (text, FormatOutcome::Off) };
+        let terminal = target.process_name.as_deref().is_some_and(crate::paste::is_terminal);
+        if terminal || text.chars().count() > MAX_FORMAT_CHARS {
+            return (text, FormatOutcome::Skipped);
+        }
+        match formatter.format(&text) {
+            None => (text, FormatOutcome::Skipped),
+            Some(out) if out.trim() == text => (text, FormatOutcome::Unchanged),
+            Some(out) if crate::formatting::guard::check(&text, &out) => (out.trim().to_string(), FormatOutcome::Applied),
+            Some(_) => (text, FormatOutcome::Rejected),
+        }
+    }
+
+    pub fn set_styler(&mut self, styler: Styler) {
+        self.styler = Some(styler);
     }
 
     pub fn set_state_listener(&mut self, listener: StateListener) {
@@ -171,6 +229,15 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             log::info!("empty transcript ({audio_ms} ms of audio); nothing pasted");
             return None;
         }
+        let (text, formatted) = self.format(text, target);
+        // Style runs on what was said. Terminals are left alone: a command must reach the shell
+        // exactly as said.
+        let terminal = target.process_name.as_deref().is_some_and(crate::paste::is_terminal);
+        let text = match self.styler.as_mut() {
+            Some(style) if !terminal => style(&text, target),
+            _ => text,
+        };
+        // Snippets expand last, so smart formatting and Style never rewrite the saved text.
         let snippets = self.snippets.as_mut().map(|f| f()).unwrap_or_default();
         let (payload, spoken) = match expand(&text, &snippets) {
             Some(e) => (Payload { plain: e.plain, html: e.html }, Some(text)),
@@ -184,9 +251,11 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             asr_ms,
             total_ms: released.elapsed().as_millis() as u64,
             pasted: outcome == PasteOutcome::Pasted,
+            paste: outcome,
             app: target.process_name.clone(),
             window: target.window,
             samples,
+            formatted,
         })
     }
 
@@ -288,6 +357,83 @@ mod tests {
         d.on_ptt_up()
     }
 
+    /// Returns a fixed answer (or None) and records that it was asked.
+    struct FakeFormatter(Log, Option<&'static str>);
+    impl Formatter for FakeFormatter {
+        fn format(&mut self, text: &str) -> Option<String> {
+            self.0.lock().unwrap().push(format!("format({text})"));
+            self.1.map(String::from)
+        }
+    }
+
+    fn with_formatter(transcript: &'static str, answer: Option<&'static str>) -> (Dictation<FakeRecorder, FakeTranscriber, FakePaster>, Log) {
+        let (mut d, log) = dictation(transcript);
+        d.set_formatter(Box::new(FakeFormatter(log.clone(), answer)));
+        (d, log)
+    }
+
+    fn pasted(log: &Log) -> Vec<String> {
+        log.lock().unwrap().iter().filter(|e| e.starts_with("paste(")).cloned().collect()
+    }
+
+    #[test]
+    fn formatted_text_is_pasted_when_safe() {
+        let (mut d, log) = with_formatter("Type yes to confirm.", Some("Type \"yes\" to confirm."));
+        let r = hold(&mut d, Some("notepad.exe"), 80).unwrap();
+        assert_eq!(pasted(&log), vec!["paste(Type \"yes\" to confirm., Some(\"notepad.exe\"))"]);
+        assert_eq!(r.formatted, FormatOutcome::Applied);
+    }
+
+    #[test]
+    fn result_text_is_what_was_pasted() {
+        let (mut d, _) = with_formatter("Type yes to confirm.", Some("Type \"yes\" to confirm."));
+        assert_eq!(hold(&mut d, Some("notepad.exe"), 80).unwrap().text, "Type \"yes\" to confirm.");
+    }
+
+    #[test]
+    fn unsafe_output_falls_back_to_transcript() {
+        let (mut d, log) = with_formatter("Reply with stop to unsubscribe.", Some("Stop to unsubscribe."));
+        let r = hold(&mut d, Some("notepad.exe"), 80).unwrap();
+        assert_eq!(pasted(&log), vec!["paste(Reply with stop to unsubscribe., Some(\"notepad.exe\"))"]);
+        assert_eq!(r.formatted, FormatOutcome::Rejected);
+    }
+
+    #[test]
+    fn formatter_none_pastes_transcript() {
+        let (mut d, _) = with_formatter("Hello there.", None);
+        let r = hold(&mut d, Some("notepad.exe"), 80).unwrap();
+        assert_eq!((r.text.as_str(), r.formatted), ("Hello there.", FormatOutcome::Skipped));
+    }
+
+    #[test]
+    fn unchanged_output_is_reported_as_unchanged() {
+        let (mut d, _) = with_formatter("Hello there.", Some("Hello there."));
+        assert_eq!(hold(&mut d, Some("notepad.exe"), 80).unwrap().formatted, FormatOutcome::Unchanged);
+    }
+
+    #[test]
+    fn terminals_are_never_formatted() {
+        let (mut d, log) = with_formatter("item one is ls, item two is pwd, item three is cd.", Some("1. Ls\n2. Pwd\n3. Cd"));
+        let r = hold(&mut d, Some("WindowsTerminal.exe"), 80).unwrap();
+        assert!(!log.lock().unwrap().iter().any(|e| e.starts_with("format(")));
+        assert_eq!(r.formatted, FormatOutcome::Skipped);
+    }
+
+    #[test]
+    fn long_dictations_are_not_formatted() {
+        let long: &'static str = Box::leak("word ".repeat(241).into_boxed_str()); // 1205 chars
+        let (mut d, log) = with_formatter(long, Some("x"));
+        let r = hold(&mut d, Some("notepad.exe"), 80).unwrap();
+        assert!(!log.lock().unwrap().iter().any(|e| e.starts_with("format(")));
+        assert_eq!(r.formatted, FormatOutcome::Skipped);
+    }
+
+    #[test]
+    fn no_formatter_is_off() {
+        let (mut d, _) = dictation("Hello.");
+        assert_eq!(hold(&mut d, Some("notepad.exe"), 80).unwrap().formatted, FormatOutcome::Off);
+    }
+
     #[test]
     fn full_cycle_pastes_transcript_into_target_captured_at_key_down() {
         let (mut d, log) = dictation("Hello world.");
@@ -332,6 +478,17 @@ mod tests {
         assert_eq!(payloads.len(), 1);
         assert_eq!(payloads[0].plain, "Kevin");
         assert!(payloads[0].html.is_some());
+    }
+
+    #[test]
+    fn style_changes_what_was_said_but_never_a_snippets_saved_text() {
+        let (mut d, payloads) = dictation_with_payloads("Send it to Sign off today.");
+        d.set_styler(Box::new(|text, _| text.to_lowercase()));
+        d.set_snippet_source(Box::new(|| vec![snippet("sign off", BOLD_DOC)]));
+        let r = hold(&mut d, None, 80).expect("a result");
+        assert_eq!(r.text, "send it to Kevin today.");
+        assert_eq!(r.spoken, Some("send it to sign off today.".to_string()));
+        assert_eq!(payloads.lock().unwrap()[0].plain, "send it to Kevin today.");
     }
 
     #[test]
@@ -487,6 +644,32 @@ mod tests {
         let r = d.on_ptt_up().expect("dictation still completes");
         assert!(r.pasted);
         assert_eq!(log.lock().unwrap().iter().filter(|l| *l == "asr").count(), 1);
+    }
+
+    #[test]
+    fn styler_reshapes_the_text_for_the_target_before_pasting() {
+        let (mut d, log) = dictation("Hello world.");
+        d.set_styler(Box::new(|text, target| format!("{} [{}]", text.trim_end_matches('.'), target.process_name.as_deref().unwrap_or("?"))));
+        let r = hold(&mut d, Some("slack.exe"), 80).expect("a result");
+        assert_eq!(r.text, "Hello world [slack.exe]", "history records what was pasted");
+        assert_eq!(log.lock().unwrap().last().unwrap(), "paste(Hello world [slack.exe], Some(\"slack.exe\"))");
+    }
+
+    #[test]
+    fn styler_runs_on_the_formatted_text() {
+        let (mut d, log) = with_formatter("Type yes to confirm.", Some("Type \"yes\" to confirm."));
+        d.set_styler(Box::new(|text, _| text.trim_end_matches('.').to_string()));
+        let r = hold(&mut d, Some("notepad.exe"), 80).unwrap();
+        assert_eq!(r.text, "Type \"yes\" to confirm");
+        assert_eq!(r.formatted, FormatOutcome::Applied);
+        assert_eq!(pasted(&log), vec!["paste(Type \"yes\" to confirm, Some(\"notepad.exe\"))"]);
+    }
+
+    #[test]
+    fn terminals_are_never_styled() {
+        let (mut d, _) = dictation("git status.");
+        d.set_styler(Box::new(|text, _| text.replace('.', "!")));
+        assert_eq!(hold(&mut d, Some("WindowsTerminal.exe"), 80).unwrap().text, "git status.");
     }
 
     #[test]

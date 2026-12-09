@@ -5,7 +5,7 @@ use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
 
 /// File name of the foreground window's process, e.g. `"Code.exe"`.
 pub fn foreground_process_name() -> Option<String> {
@@ -40,4 +40,15 @@ pub fn process_name_of_pid(pid: u32) -> Option<String> {
         let path = String::from_utf16_lossy(&buf[..len as usize]);
         path.rsplit('\\').next().map(str::to_string)
     }
+}
+
+/// Title of window `hwnd` (an HWND as an integer), e.g. "Inbox - Gmail - Google Chrome".
+pub fn window_title(hwnd: isize) -> Option<String> {
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    if hwnd.is_invalid() {
+        return None;
+    }
+    let mut buf = [0u16; 512];
+    let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    (len > 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
 }
