@@ -79,6 +79,9 @@ pub enum FormatOutcome {
 pub type StateListener = Box<dyn FnMut(&'static str) + Send>;
 /// Returns the user's current dictionary. Called once per dictation, at key release.
 pub type VocabularySource = Box<dyn FnMut() -> Vec<String> + Send>;
+/// Applies the user's Style for the app the text is going into. Called once per dictation, after
+/// smart formatting and before the paste.
+pub type Styler = Box<dyn FnMut(&str, &Target) -> String + Send>;
 
 pub struct Dictation<R: Recorder, T: Transcriber, P: Paster> {
     recorder: R,
@@ -90,11 +93,12 @@ pub struct Dictation<R: Recorder, T: Transcriber, P: Paster> {
     listener: Option<StateListener>,
     vocabulary: Option<VocabularySource>,
     formatter: Option<Box<dyn Formatter>>,
+    styler: Option<Styler>,
 }
 
 impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
     pub fn new(recorder: R, transcriber: T, paster: P, min_press: Duration) -> Self {
-        Self { recorder, transcriber, paster, min_press, max_recording: MAX_RECORDING, state: State::Idle, listener: None, vocabulary: None, formatter: None }
+        Self { recorder, transcriber, paster, min_press, max_recording: MAX_RECORDING, state: State::Idle, listener: None, vocabulary: None, formatter: None, styler: None }
     }
 
     pub fn set_max_recording(&mut self, max: Duration) {
@@ -134,6 +138,10 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             Some(out) if crate::formatting::guard::check(&text, &out) => (out.trim().to_string(), FormatOutcome::Applied),
             Some(_) => (text, FormatOutcome::Rejected),
         }
+    }
+
+    pub fn set_styler(&mut self, styler: Styler) {
+        self.styler = Some(styler);
     }
 
     pub fn set_state_listener(&mut self, listener: StateListener) {
@@ -207,6 +215,13 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             return None;
         }
         let (text, formatted) = self.format(text, target);
+        // Style runs last, on whatever is about to be pasted. Terminals are left alone: a
+        // command must reach the shell exactly as said.
+        let terminal = target.process_name.as_deref().is_some_and(crate::paste::is_terminal);
+        let text = match self.styler.as_mut() {
+            Some(style) if !terminal => style(&text, target),
+            _ => text,
+        };
         let outcome = self.paster.paste(&text, target).map_err(|e| log::error!("paste: {e:#}")).ok()?;
         Some(DictationResult {
             text,
@@ -530,6 +545,32 @@ mod tests {
         let r = d.on_ptt_up().expect("dictation still completes");
         assert!(r.pasted);
         assert_eq!(log.lock().unwrap().iter().filter(|l| *l == "asr").count(), 1);
+    }
+
+    #[test]
+    fn styler_reshapes_the_text_for_the_target_before_pasting() {
+        let (mut d, log) = dictation("Hello world.");
+        d.set_styler(Box::new(|text, target| format!("{} [{}]", text.trim_end_matches('.'), target.process_name.as_deref().unwrap_or("?"))));
+        let r = hold(&mut d, Some("slack.exe"), 80).expect("a result");
+        assert_eq!(r.text, "Hello world [slack.exe]", "history records what was pasted");
+        assert_eq!(log.lock().unwrap().last().unwrap(), "paste(Hello world [slack.exe], Some(\"slack.exe\"))");
+    }
+
+    #[test]
+    fn styler_runs_on_the_formatted_text() {
+        let (mut d, log) = with_formatter("Type yes to confirm.", Some("Type \"yes\" to confirm."));
+        d.set_styler(Box::new(|text, _| text.trim_end_matches('.').to_string()));
+        let r = hold(&mut d, Some("notepad.exe"), 80).unwrap();
+        assert_eq!(r.text, "Type \"yes\" to confirm");
+        assert_eq!(r.formatted, FormatOutcome::Applied);
+        assert_eq!(pasted(&log), vec!["paste(Type \"yes\" to confirm, Some(\"notepad.exe\"))"]);
+    }
+
+    #[test]
+    fn terminals_are_never_styled() {
+        let (mut d, _) = dictation("git status.");
+        d.set_styler(Box::new(|text, _| text.replace('.', "!")));
+        assert_eq!(hold(&mut d, Some("WindowsTerminal.exe"), 80).unwrap().text, "git status.");
     }
 
     #[test]

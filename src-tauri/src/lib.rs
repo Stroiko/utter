@@ -14,6 +14,7 @@ pub mod hotkey;
 pub mod paste;
 pub mod pipeline;
 pub mod store;
+pub mod style;
 pub mod theme;
 pub mod window_frame;
 
@@ -122,6 +123,8 @@ pub fn run() {
             commands::formatting_download,
             commands::formatting_cancel_download,
             commands::formatting_remove,
+            commands::style_get,
+            commands::style_set,
             commands::suggestion_current,
             commands::suggestion_accept,
             commands::suggestion_dismiss
@@ -175,6 +178,8 @@ fn dictation_loop(
     let vocab_store = store.clone();
     dictation.set_vocabulary_source(Box::new(move || dictionary_words(&vocab_store)));
     dictation.set_formatter(formatter);
+    let style_store = store.clone();
+    dictation.set_styler(Box::new(move |text, target| styled(&style_store, text, target)));
 
     let (hotkey_tx, hotkey_rx) = mpsc::channel::<HotkeyEvent>();
     std::thread::Builder::new().name("utter-hotkey-forward".into()).spawn(move || {
@@ -262,6 +267,17 @@ fn dictionary_words(store: &Store) -> Vec<String> {
             Vec::new()
         }
     }
+}
+
+/// Applies the user's Style for the kind of app the text is going into.
+fn styled(store: &Store, text: &str, target: &Target) -> String {
+    let title = foreground::window_title(target.window);
+    let category = style::categorize(target.process_name.as_deref(), title.as_deref());
+    let tone = store.styles().tone(category);
+    if tone != style::Tone::Formal {
+        log::info!("style: {category:?} app, {tone:?}");
+    }
+    style::apply(text, tone, &dictionary_words(store))
 }
 
 /// Adds a finished dictation to history (after the paste, so it never delays it) and tells the UI.
