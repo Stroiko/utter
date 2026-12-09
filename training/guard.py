@@ -43,7 +43,7 @@ def _dropped(small: list[str], big: list[str]) -> list[str] | None:
 
 
 CORRECTION_CUES = [["actually"], ["no"], ["i", "mean"], ["sorry"], ["wait"], ["or", "rather"],
-                   ["scratch", "that"], ["make", "it"], ["make", "that"]]
+                   ["scratch", "that"], ["make", "it"], ["make", "that"], ["i", "meant"], ["i", "meant", "to", "say"]]
 
 
 _LINE_MARKER = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+")
@@ -92,13 +92,16 @@ def _is_spoken_list(wi: list[str], wo: list[str], out: str) -> bool:
 
 
 def _is_correction(wi: list[str], starts: list[bool], wo: list[str]) -> bool:
-    """One run of at most 8 words ending in a correction cue, cut mid-sentence, with words after it."""
+    """One run of at most 8 words ending in a correction cue, with words after it; at a sentence
+    start only when the next word repeats the run's first ("the cat, sorry, I meant the dog")."""
     gone = len(wi) - len(wo)
     if not 0 < gone <= MAX_CORRECTION_DROP:
         return False
     for start in range(len(wi) - gone + 1):
         run = wi[start:start + gone]
-        if (not starts[start] and start + gone < len(wi) and wi[:start] + wi[start + gone:] == wo
+        after = start + gone < len(wi)
+        same_slot = after and wi[start] == wi[start + gone]
+        if ((not starts[start] or same_slot) and after and wi[:start] + wi[start + gone:] == wo
                 and any(len(run) > len(c) and run[-len(c):] == c for c in CORRECTION_CUES)):
             return True
     return False
@@ -122,6 +125,11 @@ if __name__ == "__main__":
     assert not check("We need eggs and milk.", "We need eggs milk.")
     assert not check("I have no idea why the build failed today.", "I have no idea.")
     assert not check("Actually, the build failed today.", "The build failed today.")
+    assert check("The cat, sorry, I meant the dog sat on the mat.", "The dog sat on the mat.")
+    assert check("Send it to Tom, I meant to say Sarah.", "Send it to Sarah.")
+    assert not check("I'm sorry, I can't come tonight.", "I can't come tonight.")
+    assert not check("Sorry, I meant to call you.", "To call you.")
+    assert not check("Tom, sorry, Sarah is coming.", "Sarah is coming.")
     assert check("The file is in the docs folder, wait, the assets folder.", "The file is in the assets folder.")
     assert check("Call me at noon, or actually make it one.", "Call me at one.")
     assert not check("Number one, buy two cartons of milk. Number two, call three suppliers.", "1. Buy cartons of milk\n2. Call suppliers")

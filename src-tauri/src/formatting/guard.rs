@@ -13,7 +13,7 @@ const LIST_CUE_WORDS: &[&str] = &[
 /// Phrases that mark a self-correction, as word sequences.
 const CORRECTION_CUES: &[&[&str]] = &[
     &["actually"], &["no"], &["i", "mean"], &["sorry"], &["wait"], &["or", "rather"], &["scratch", "that"],
-    &["make", "it"], &["make", "that"],
+    &["make", "it"], &["make", "that"], &["i", "meant"], &["i", "meant", "to", "say"],
 ];
 /// The longest self-correction that may be removed, cue included.
 const MAX_CORRECTION_DROP: usize = 8;
@@ -111,9 +111,10 @@ fn is_spoken_list(input: &[String], output: &[String], output_text: &str) -> boo
     can[0][0]
 }
 
-/// One run of at most `MAX_CORRECTION_DROP` words, ending in a correction cue, was cut from the
-/// middle of a sentence, with the corrected words after it ("meet at 2, actually 3"). A sentence
-/// that opens with "Sorry," or "Wait," isn't a correction.
+/// One run of at most `MAX_CORRECTION_DROP` words, ending in a correction cue, was cut, with the
+/// corrected words after it ("meet at 2, actually 3"). A run may start a sentence only when the
+/// word after it repeats the run's first word, i.e. the speaker restarted the same phrase ("the
+/// cat, sorry, I meant the dog"); so "I'm sorry, I can't come" and "Sorry, I meant to call" stay.
 fn is_correction(input: &[(String, bool)], output: &[String]) -> bool {
     let gone = input.len().saturating_sub(output.len());
     if gone == 0 || gone > MAX_CORRECTION_DROP {
@@ -121,10 +122,11 @@ fn is_correction(input: &[(String, bool)], output: &[String]) -> bool {
     }
     (0..=input.len() - gone).any(|start| {
         let run: Vec<&str> = input[start..start + gone].iter().map(|(w, _)| w.as_str()).collect();
-        let mid_sentence = !input[start].1;
         let words_after = start + gone < input.len();
+        let same_slot = words_after && input[start].0 == input[start + gone].0;
+        let may_start_here = !input[start].1 || same_slot;
         let rest_matches = input[..start].iter().chain(&input[start + gone..]).map(|(w, _)| w).eq(output.iter());
-        mid_sentence
+        may_start_here
             && words_after
             && rest_matches
             // A correction replaces something said before the cue: "2, actually" (not a lone "Actually,").
@@ -217,6 +219,23 @@ mod tests {
         assert!(!check("Please wait, the build is running.", "The build is running."));
         assert!(!check("The answer is no. We'll decline.", "We'll decline."));
         assert!(!check("Let's meet at 2, actually.", "Let's meet at."), "nothing after the cue");
+    }
+
+    #[test]
+    fn allows_a_correction_at_the_start_of_a_sentence() {
+        assert!(check("The cat, sorry, I meant the dog sat on the mat.", "The dog sat on the mat."));
+        assert!(check("The cat, I mean the dog, sat on the mat.", "The dog sat on the mat."));
+        assert!(check("We're done. The red one, no wait, the blue one fits.", "We're done. The blue one fits."));
+        assert!(check("Send it to Tom, I meant to say Sarah.", "Send it to Sarah."));
+    }
+
+    #[test]
+    fn a_sentence_start_correction_needs_the_same_opening_word_after_the_cue() {
+        // Ordinary apologies and "I mean" at the start of a sentence stay.
+        assert!(!check("I'm sorry, I can't come tonight.", "I can't come tonight."));
+        assert!(!check("Sorry, I meant to call you.", "To call you."));
+        assert!(!check("Oh no, I mean it this time.", "It this time."));
+        assert!(!check("Tom, sorry, Sarah is coming.", "Sarah is coming."), "no matching slot: leave it");
     }
 
     #[test]
