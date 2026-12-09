@@ -4,8 +4,15 @@
 //! "uh-huh" and "mm-hmm" mean yes and stay; so do "ER" in capitals (emergency room), "mm"
 //! (millimetres), and words like "like" or "you know", which often do carry meaning.
 
-/// um, umm, uhm, uh, uhh, er, erm, hm, hmm, ... Not "ER" or "UM" in capitals (an abbreviation).
-fn is_filler(word: &str) -> bool {
+/// um, umm, uhm, uh, uhh, er, erm, hm, hmm, ... Not "ER" or "UM" in capitals (an abbreviation),
+/// not "Er" unless a comma follows (the symbol for erbium), and not a filler in quotes, which is
+/// being talked about as a word.
+fn is_filler(tok: &Token) -> bool {
+    let word = tok.core.as_str();
+    let quoted = |s: &str| s.contains(['"', '\u{201c}', '\u{201d}', '\'', '\u{2018}', '\u{2019}']);
+    if quoted(&tok.lead) || quoted(&tok.trail) {
+        return false;
+    }
     if word.chars().count() > 1 && word.chars().all(|c| c.is_ascii_uppercase()) {
         return false;
     }
@@ -16,7 +23,7 @@ fn is_filler(word: &str) -> bool {
         return (hs.len() < rest.len() && (hs.is_empty() || only(hs, 'm'))) || only(rest, 'm');
     }
     if w == "er" || w == "erm" {
-        return true;
+        return word == w || tok.trail.contains(',');
     }
     let ms = w.trim_start_matches('h');
     ms.len() < w.len() && only(ms, 'm')
@@ -39,6 +46,14 @@ fn ends_sentence(trail: &str) -> bool {
     trail.contains(['.', '!', '?', '…'])
 }
 
+/// Words that end in a full stop without ending the sentence.
+const ABBREVIATIONS: &[&str] = &["approx", "etc", "vs", "mr", "mrs", "ms", "dr", "st", "jr", "sr", "e.g", "i.e", "fig", "dept", "est"];
+
+/// Does a new sentence start after `tok`? Not after "approx." or "etc.".
+fn sentence_ends_after(tok: &Token) -> bool {
+    ends_sentence(&tok.trail) && !(tok.trail == "." && ABBREVIATIONS.contains(&tok.core.to_lowercase().as_str()))
+}
+
 /// `text` without filler sounds, with the punctuation and capitals around them tidied.
 pub fn remove(text: &str) -> String {
     let mut out: Vec<Token> = Vec::new();
@@ -46,7 +61,7 @@ pub fn remove(text: &str) -> String {
     let mut carried_lead = String::new();
     for word in text.split_whitespace() {
         let mut tok = split(word);
-        if !is_filler(&tok.core) {
+        if !is_filler(&tok) {
             tok.lead = std::mem::take(&mut carried_lead) + &tok.lead;
             if std::mem::take(&mut capitalize_next) {
                 let mut chars = tok.core.chars();
@@ -57,7 +72,7 @@ pub fn remove(text: &str) -> String {
             out.push(tok);
             continue;
         }
-        let sentence_start = out.last().is_none_or(|prev| ends_sentence(&prev.trail));
+        let sentence_start = out.last().is_none_or(sentence_ends_after);
         carried_lead.push_str(&tok.lead);
         if ends_sentence(&tok.trail) {
             // "know, um." -> "know."; the full stop moves to the word before.
@@ -128,6 +143,25 @@ mod tests {
         for t in keep {
             assert_eq!(remove(t), t);
         }
+    }
+
+    #[test]
+    fn keeps_fillers_talked_about_as_words() {
+        assert_eq!(remove("Say \u{201c}um\u{201d} after the tone."), "Say \u{201c}um\u{201d} after the tone.");
+        assert_eq!(remove("Don't write \"uh\" in the email."), "Don't write \"uh\" in the email.");
+    }
+
+    #[test]
+    fn er_is_a_filler_only_in_lower_case_or_before_a_comma() {
+        assert_eq!(remove("The symbol Er stands for erbium."), "The symbol Er stands for erbium.");
+        assert_eq!(remove("Er, I'm not sure."), "I'm not sure.");
+        assert_eq!(remove("It was er fine."), "It was fine.");
+    }
+
+    #[test]
+    fn no_capital_after_an_abbreviation() {
+        assert_eq!(remove("Use approx. um five grams."), "Use approx. five grams.");
+        assert_eq!(remove("Bring pens, paper, etc. uh and tape."), "Bring pens, paper, etc. and tape.");
     }
 
     #[test]

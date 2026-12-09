@@ -232,18 +232,18 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
         let text = self.transcriber.transcribe(&samples, &vocabulary).map_err(|e| log::error!("transcribe: {e:#}")).ok()?;
         let asr_ms = asr_start.elapsed().as_millis() as u64;
         let text = text.trim().to_string();
+        // Terminals are left alone (no filler removal, no Style): a command must reach the shell
+        // exactly as said ("cd er").
+        let terminal = target.process_name.as_deref().is_some_and(crate::paste::is_terminal);
         let text = match self.cleaner.as_mut() {
-            Some(clean) => clean(&text),
-            None => text,
+            Some(clean) if !terminal => clean(&text),
+            _ => text,
         };
         if text.is_empty() {
             log::info!("empty transcript ({audio_ms} ms of audio); nothing pasted");
             return None;
         }
         let (text, formatted) = self.format(text, target);
-        // Style runs on what was said. Terminals are left alone: a command must reach the shell
-        // exactly as said.
-        let terminal = target.process_name.as_deref().is_some_and(crate::paste::is_terminal);
         let text = match self.styler.as_mut() {
             Some(style) if !terminal => style(&text, target),
             _ => text,
@@ -401,6 +401,15 @@ mod tests {
         d.set_cleaner(Box::new(crate::fillers::remove));
         hold(&mut d, Some("notepad.exe"), 80).unwrap();
         assert_eq!(pasted(&log), vec!["paste(The report is done., Some(\"notepad.exe\"))"]);
+    }
+
+    #[test]
+    fn terminals_get_the_transcript_without_cleaning() {
+        // "cd er" is a command; removing "er" would change what runs.
+        let (mut d, log) = dictation("cd er");
+        d.set_cleaner(Box::new(crate::fillers::remove));
+        hold(&mut d, Some("WindowsTerminal.exe"), 80).unwrap();
+        assert_eq!(pasted(&log), vec!["paste(cd er, Some(\"WindowsTerminal.exe\"))"]);
     }
 
     #[test]
