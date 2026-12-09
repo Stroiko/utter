@@ -1,18 +1,27 @@
-# Holds Utter's dictation hotkey like a person would: Ctrl down, Left Win down, wait, release both.
-# The keys are sent with SendInput, so only an Utter started in test mode (UTTER_TEST_AUDIO set)
-# reacts to them; a normal Utter ignores injected key presses.
+# Holds one of Utter's shortcuts like a person would: each key down in order, wait, release in
+# reverse. -Keys names them, e.g. "Ctrl+Win" (the default), "Ctrl+Alt", "Ctrl+Win+Space",
+# "Alt+Shift+Z", "F8". The keys are sent with SendInput and tagged (dwExtraInfo) as a test
+# script's, so only an Utter started in test mode (UTTER_TEST_AUDIO set) reacts to them; a normal
+# Utter ignores injected key presses.
 #
 # -ExpectTitle: refuse to press anything unless the foreground window's title contains this text.
 # If another window is in front, one attempt is made to bring the expected window forward; if
 # that doesn't work the script exits with code 3 without sending a single key, so a paste can
 # never land in whatever window the person has focused.
 #
-# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File hold-hotkey.ps1 [-Milliseconds 900] [-ExpectTitle <text>]
-# Exit codes: 0 pressed and released; 3 wrong foreground window; 4 Windows refused the input.
+# -ProcessId: with -ExpectTitle, the window must also belong to this process, and it is matched by
+# window, not by title alone. Utter's listening pill and copy card are also titled "Utter", so
+# this is how a script puts Utter's main window (the biggest one) in front.
+#
+# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File hold-hotkey.ps1 [-Keys Ctrl+Win] [-Milliseconds 900] [-ExpectTitle <text> [-ProcessId <pid>]]
+# Exit codes: 0 pressed and released; 2 a key name isn't known; 3 wrong foreground window;
+# 4 Windows refused the input.
 
 param(
+    [string]$Keys = 'Ctrl+Win',
     [int]$Milliseconds = 900,
-    [string]$ExpectTitle = ''
+    [string]$ExpectTitle = '',
+    [int]$ProcessId = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,7 +51,12 @@ public static class UtterE2eKeys
     public const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
     public const uint KEYEVENTF_KEYUP = 0x0002;
     public const ushort VK_LCONTROL = 0xA2;
+    public const ushort VK_LSHIFT = 0xA0;
+    public const ushort VK_LMENU = 0xA4;
     public const ushort VK_LWIN = 0x5B;
+    // "UTTR": marks a key press as this script's (TEST_KEY_TAG in src-tauri/src/hotkey/mod.rs).
+    // The mask key is sent without it, so Utter ignores that one like any other program's keys.
+    public static readonly IntPtr TEST_KEY_TAG = new IntPtr(0x55545452);
     // Unassigned virtual-key code: tapped while Win is held so releasing Win can't open Start
     // (the same mask key Utter itself sends).
     public const ushort VK_MASK = 0xE8;
@@ -67,6 +81,12 @@ public static class UtterE2eKeys
     static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")]
     static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr processId);
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    [StructLayout(LayoutKind.Sequential)]
+    struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")]
+    static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
     [DllImport("kernel32.dll")]
     static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")]
@@ -98,6 +118,26 @@ public static class UtterE2eKeys
         return found;
     }
 
+    /// <summary>The biggest visible top-level window of the process whose title contains the text, or zero.</summary>
+    public static IntPtr FindWindowOf(uint processId, string text)
+    {
+        IntPtr found = IntPtr.Zero;
+        long best = -1;
+        EnumWindows((h, l) =>
+        {
+            uint pid;
+            GetWindowThreadProcessId(h, out pid);
+            RECT r;
+            if (pid == processId && IsWindowVisible(h) && TitleOf(h).Contains(text) && GetWindowRect(h, out r))
+            {
+                long area = (long)(r.Right - r.Left) * (r.Bottom - r.Top);
+                if (area > best) { best = area; found = h; }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
     /// <summary>One attempt to make the window the foreground window.</summary>
     public static void Activate(IntPtr hWnd)
     {
@@ -121,7 +161,11 @@ public static class UtterE2eKeys
         uint flags = up ? KEYEVENTF_KEYUP : 0;
         if (vk == VK_LWIN) flags |= KEYEVENTF_EXTENDEDKEY;
         var input = new INPUT { type = INPUT_KEYBOARD };
-        input.u.ki = new KEYBDINPUT { wVk = vk, wScan = (ushort)MapVirtualKey(vk, 0), dwFlags = flags };
+        input.u.ki = new KEYBDINPUT
+        {
+            wVk = vk, wScan = (ushort)MapVirtualKey(vk, 0), dwFlags = flags,
+            dwExtraInfo = vk == VK_MASK ? IntPtr.Zero : TEST_KEY_TAG,
+        };
         return input;
     }
 
@@ -137,7 +181,46 @@ public static class UtterE2eKeys
 }
 '@
 
-if ($ExpectTitle) {
+# Key names to virtual-key codes, in the order given.
+$vks = @()
+foreach ($name in ($Keys -split '\+' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+    $vk = switch -Regex ($name) {
+        '^(ctrl|control)$' { [UtterE2eKeys]::VK_LCONTROL; break }
+        '^win$'            { [UtterE2eKeys]::VK_LWIN; break }
+        '^alt$'            { [UtterE2eKeys]::VK_LMENU; break }
+        '^shift$'          { [UtterE2eKeys]::VK_LSHIFT; break }
+        '^space$'          { 0x20; break }
+        '^esc(ape)?$'      { 0x1B; break }
+        '^f([1-9]|1[0-9]|2[0-4])$' { 0x6F + [int]$name.Substring(1); break }
+        '^[a-z0-9]$'       { [int][char]$name.ToUpperInvariant(); break }
+        default            { $null }
+    }
+    if ($null -eq $vk) {
+        [Console]::Error.WriteLine("Unknown key name `"$name`" in -Keys `"$Keys`".")
+        exit 2
+    }
+    $vks += [uint16]$vk
+}
+if ($vks.Count -eq 0) {
+    [Console]::Error.WriteLine('-Keys names no keys.')
+    exit 2
+}
+# Releasing Win alone opens Start, and Alt alone moves focus to a menu bar: tap the mask key first.
+$needsMask = ($vks -contains [UtterE2eKeys]::VK_LWIN) -or ($vks -contains [UtterE2eKeys]::VK_LMENU)
+
+if ($ExpectTitle -and $ProcessId) {
+    $window = [UtterE2eKeys]::FindWindowOf([uint32]$ProcessId, $ExpectTitle)
+    if ($window -ne [IntPtr]::Zero -and [UtterE2eKeys]::GetForegroundWindow() -ne $window) {
+        [UtterE2eKeys]::Activate($window)
+        Start-Sleep -Milliseconds 300
+    }
+    if ($window -eq [IntPtr]::Zero -or [UtterE2eKeys]::GetForegroundWindow() -ne $window) {
+        $title = [UtterE2eKeys]::ForegroundTitle()
+        [Console]::Error.WriteLine("Not pressing the keys: the foreground window is `"$title`", not process $ProcessId's `"$ExpectTitle`" window.")
+        exit 3
+    }
+}
+elseif ($ExpectTitle) {
     if (-not [UtterE2eKeys]::ForegroundTitle().Contains($ExpectTitle)) {
         $window = [UtterE2eKeys]::FindWindowContaining($ExpectTitle)
         if ($window -ne [IntPtr]::Zero) {
@@ -152,17 +235,21 @@ if ($ExpectTitle) {
     }
 }
 
-$ok = [UtterE2eKeys]::Press([UtterE2eKeys]::VK_LCONTROL)
-Start-Sleep -Milliseconds 40
-$ok = [UtterE2eKeys]::Press([UtterE2eKeys]::VK_LWIN) -and $ok
+$ok = $true
+$down = @()
 try {
+    foreach ($vk in $vks) {
+        $ok = [UtterE2eKeys]::Press($vk) -and $ok
+        $down += $vk
+        Start-Sleep -Milliseconds 40
+    }
     Start-Sleep -Milliseconds $Milliseconds
-    $ok = [UtterE2eKeys]::Tap([UtterE2eKeys]::VK_MASK) -and $ok
+    if ($needsMask) { $ok = [UtterE2eKeys]::Tap([UtterE2eKeys]::VK_MASK) -and $ok }
 }
 finally {
     # Always release, even if something above failed, so no key is left held down.
-    $ok = [UtterE2eKeys]::Release([UtterE2eKeys]::VK_LWIN) -and $ok
-    $ok = [UtterE2eKeys]::Release([UtterE2eKeys]::VK_LCONTROL) -and $ok
+    [array]::Reverse($down)
+    foreach ($vk in $down) { $ok = [UtterE2eKeys]::Release($vk) -and $ok }
 }
 
 if (-not $ok) {

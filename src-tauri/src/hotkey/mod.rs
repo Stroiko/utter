@@ -48,15 +48,19 @@ struct HookState {
 
 static STATE: OnceLock<Mutex<HookState>> = OnceLock::new();
 
-/// Test mode: also react to Ctrl/Win events sent by another program. Kept outside `STATE` so the
-/// hook can skip an injected event without touching the lock.
+/// What Utter's test scripts put in a key press's `dwExtraInfo` ("UTTR"), so the hook can tell
+/// their key presses from every other program's, and from Utter's own mask key and paste keystroke.
+pub const TEST_KEY_TAG: usize = 0x5554_5452;
+
+/// Test mode: also react to key presses a test script sent (tagged with [`TEST_KEY_TAG`]). Kept
+/// outside `STATE` so the hook can skip an injected event without touching the lock.
 static ACCEPT_INJECTED: AtomicBool = AtomicBool::new(false);
 
 /// Installs the hook on a dedicated thread, using `shortcuts`. Dictation and paste-last events are
 /// sent on `tx`; `InjectMaskKey` is handled inside the hook and never sent.
 ///
-/// `accept_injected`: also react to Ctrl/Win events sent by another program (test mode only).
-/// Injected events for any other key are always ignored.
+/// `accept_injected`: also react to key presses sent by a test script (test mode only). Every
+/// other injected event is always ignored.
 pub fn spawn_hook(tx: Sender<HotkeyEvent>, shortcuts: Shortcuts, accept_injected: bool) -> anyhow::Result<()> {
     STATE
         .set(Mutex::new(HookState { tracker: ChordTracker::new(shortcuts), tx, capture_tx: None }))
@@ -124,9 +128,9 @@ fn classify(vk: u32) -> Key {
 }
 
 /// Whether the hook should act on an event. Utter injects its own mask key and paste keystroke, so
-/// injected events are skipped, except Ctrl/Win when a test script is driving the app.
-fn should_handle(injected: bool, key: Key, accept_injected: bool) -> bool {
-    !injected || (accept_injected && matches!(key, Key::Ctrl | Key::Win))
+/// injected events are skipped, except a test script's (`tagged`) when it is driving the app.
+fn should_handle(injected: bool, tagged: bool, accept_injected: bool) -> bool {
+    !injected || (accept_injected && tagged)
 }
 
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -141,12 +145,10 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             _ => None,
         };
         if let Some(ev) = ev {
-            let key = match ev {
-                KeyEvent::Down(k) | KeyEvent::Up(k) => k,
-            };
+            let tagged = info.dwExtraInfo == TEST_KEY_TAG;
             // Decided before the lock: an injected event the hook skips (Utter's own mask key and
             // paste keystroke) never touches it.
-            if should_handle(injected, key, ACCEPT_INJECTED.load(Ordering::Relaxed)) {
+            if should_handle(injected, tagged, ACCEPT_INJECTED.load(Ordering::Relaxed)) {
                 if let Some(state) = STATE.get() {
                     // Physical state before this event; corrects key-ups the hook never saw.
                     let mods = shortcut::Mods {
@@ -174,7 +176,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
 ///
 /// The order matters. SendInput, called on the thread that owns a low-level hook, runs the hook
 /// again on this same thread before it returns: for the injected mask key, and possibly for
-/// another key event that arrives meanwhile (in test mode, a scripted Ctrl/Win, which is handled).
+/// another key event that arrives meanwhile (in test mode, a test script's key press, which is handled).
 /// A nested call that reaches the lock while this one still holds it never returns (std's
 /// `Mutex` is not re-entrant), and the hotkey is dead until restart. So `inject_mask` only runs
 /// once the guard is dropped. The other events are sent before that, under the lock, so they
@@ -244,24 +246,22 @@ mod tests {
 
     #[test]
     fn physical_keys_are_always_handled() {
-        for key in [Key::Ctrl, Key::Win, Key::Other(0x41)] {
-            assert!(should_handle(false, key, false));
-            assert!(should_handle(false, key, true));
+        for accept in [false, true] {
+            assert!(should_handle(false, false, accept));
         }
     }
 
     #[test]
-    fn injected_ctrl_and_win_are_handled_only_in_test_mode() {
-        for key in [Key::Ctrl, Key::Win] {
-            assert!(should_handle(true, key, true));
-            assert!(!should_handle(true, key, false));
-        }
+    fn a_test_scripts_keys_are_handled_only_in_test_mode() {
+        assert!(should_handle(true, true, true));
+        assert!(!should_handle(true, true, false));
     }
 
     #[test]
-    fn injected_other_keys_are_always_ignored() {
-        assert!(!should_handle(true, Key::Other(0xE8), true));
-        assert!(!should_handle(true, Key::Other(0x56), false));
+    fn other_injected_keys_are_always_ignored() {
+        // Utter's own mask key and paste keystroke, and any other program's key presses.
+        assert!(!should_handle(true, false, true));
+        assert!(!should_handle(true, false, false));
     }
 
     fn hook_state() -> (Mutex<HookState>, Receiver<HotkeyEvent>) {

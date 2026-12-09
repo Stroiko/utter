@@ -105,11 +105,14 @@ pub struct Dictation<R: Recorder, T: Transcriber, P: Paster> {
     snippets: Option<SnippetSource>,
     formatter: Option<Box<dyn Formatter>>,
     styler: Option<Styler>,
+    /// The last dictation as it was pasted, so Paste last transcript can keep a snippet's
+    /// formatting. Only for this run of Utter: history keeps the plain text.
+    last_payload: Option<Payload>,
 }
 
 impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
     pub fn new(recorder: R, transcriber: T, paster: P, min_press: Duration) -> Self {
-        Self { recorder, transcriber, paster, min_press, max_recording: MAX_RECORDING, state: State::Idle, listener: None, vocabulary: None, snippets: None, formatter: None, styler: None }
+        Self { recorder, transcriber, paster, min_press, max_recording: MAX_RECORDING, state: State::Idle, listener: None, vocabulary: None, snippets: None, formatter: None, styler: None, last_payload: None }
     }
 
     pub fn set_max_recording(&mut self, max: Duration) {
@@ -243,6 +246,7 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             Some(e) => (Payload { plain: e.plain, html: e.html }, Some(text)),
             None => (Payload::plain(text), None),
         };
+        self.last_payload = Some(payload.clone());
         let outcome = self.paster.paste(&payload, target).map_err(|e| log::error!("paste: {e:#}")).ok()?;
         Some(DictationResult {
             text: payload.plain,
@@ -259,12 +263,17 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
         })
     }
 
-    /// Pastes `text` again (Paste last transcript). Refused while a dictation is in progress.
+    /// Pastes `text` again (Paste last transcript), with its formatting if it's the last dictation
+    /// of this run, unchanged. Refused while a dictation is in progress.
     pub fn paste_text(&mut self, text: &str, target: &Target) -> anyhow::Result<PasteOutcome> {
         if !matches!(self.state, State::Idle) {
             anyhow::bail!("Finish dictating first");
         }
-        self.paster.paste(&Payload::plain(text), target)
+        let payload = match &self.last_payload {
+            Some(last) if last.plain == text => last.clone(),
+            _ => Payload::plain(text),
+        };
+        self.paster.paste(&payload, target)
     }
 
     /// Re-transcribes saved audio (Retry) with the given dictionary, without pasting. Refused while
@@ -486,6 +495,28 @@ mod tests {
         assert_eq!(payloads.len(), 1);
         assert_eq!(payloads[0].plain, "Kevin");
         assert!(payloads[0].html.is_some());
+    }
+
+    #[test]
+    fn paste_last_keeps_a_snippets_formatting() {
+        let (mut d, payloads) = dictation_with_payloads("Sign off.");
+        d.set_snippet_source(Box::new(|| vec![snippet("sign off", BOLD_DOC)]));
+        hold(&mut d, None, 80).expect("a result");
+        d.paste_text("Kevin", &tgt("notepad.exe")).unwrap();
+        let payloads = payloads.lock().unwrap();
+        assert_eq!(payloads.len(), 2);
+        assert_eq!(payloads[1], payloads[0], "the same formatted paste again");
+        assert!(payloads[1].html.is_some());
+    }
+
+    #[test]
+    fn paste_last_of_other_text_is_plain() {
+        // The user edited the entry in history, or it's from before Utter was restarted.
+        let (mut d, payloads) = dictation_with_payloads("Sign off.");
+        d.set_snippet_source(Box::new(|| vec![snippet("sign off", BOLD_DOC)]));
+        hold(&mut d, None, 80).expect("a result");
+        d.paste_text("Kevin F.", &tgt("notepad.exe")).unwrap();
+        assert_eq!(payloads.lock().unwrap()[1], Payload::plain("Kevin F."));
     }
 
     #[test]

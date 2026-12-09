@@ -78,7 +78,40 @@ real Ctrl+Win at any other moment gives it nothing to paste.
 - `make-audio.ps1 -OutDir <dir>`: makes the spoken clips offline with Windows text-to-speech
   (16 kHz mono 16-bit): `alone`, `mid`, `short`, `none`. If the speech model ever mishears one,
   reword the clip; don't loosen the check.
-- `hold-hotkey.ps1 [-Milliseconds 900] [-ExpectTitle <text>]`: holds Ctrl+Win with `SendInput`.
+- `hold-hotkey.ps1 [-Keys Ctrl+Win] [-Milliseconds 900] [-ExpectTitle <text> [-ProcessId <pid>]]`: holds a shortcut with `SendInput`.
   Exits 3 without pressing anything when `-ExpectTitle` isn't in the foreground window's title.
 - `targets.html`: the paste targets.
 - `word-paste.ps1`: the Word part (`--word`).
+
+# Shortcuts end-to-end check
+
+`shortcuts.mjs` checks the keyboard shortcuts on the same built app (build it as above):
+
+```
+pnpm e2e:shortcuts
+```
+
+It **takes over the keyboard and focus for about a minute** and **overwrites the clipboard**, like
+the full Snippets run: don't touch the PC until it has finished. It opens Edge on `targets.html`
+and Utter's Settings, then:
+
+- holds Ctrl+Win and reads back the dictation;
+- starts hands-free with Ctrl+Win+Space, checks it keeps listening with no key held, and ends it
+  with the same keys;
+- records Ctrl+Alt as push to talk in the Shortcuts dialog (with Utter's own window in front),
+  dictates with it, and checks the old Ctrl+Win does nothing;
+- checks a shortcut already in use is refused with a reason, and that Esc cancels a recording;
+- presses Alt+Shift+Z and checks the last dictation is pasted again, with a snippet's formatting,
+  and that no "Z" is typed;
+- presses Reset and dictates with Ctrl+Win again.
+
+Options: `--port <n>` (default 9334) and `--exe <path>` (a built `utter.exe` somewhere else, e.g.
+under another `CARGO_TARGET_DIR`).
+
+## How the scripted keys work
+
+`hold-hotkey.ps1 -Keys "Alt+Shift+Z"` presses any combination. It marks each key press as a test
+script's (a tag in the key event's extra info). An Utter started in test mode (`UTTER_TEST_AUDIO`
+set) reacts to tagged key presses only; a normal Utter ignores every scripted key press, tagged or
+not. With `-ProcessId`, the window to put in front is matched by process as well as title: Utter's
+listening pill and copy card are also titled "Utter".
