@@ -12,6 +12,8 @@
   --honey-ink: #3a2405;
   --danger: #b3261e;
   --danger-surface: #f8e0da;
+  --scrollbar: #d6bf98;
+  --scrollbar-hover: #bfa275;
 
   --step--1: 13px;
   --step-0: 15px;
@@ -29,6 +31,31 @@
 
 * {
   box-sizing: border-box;
+}
+
+/* Scrollbars in the theme's colours instead of the default white bar. */
+::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: var(--scrollbar) padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-hover) padding-box;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
 }
 
 html,
