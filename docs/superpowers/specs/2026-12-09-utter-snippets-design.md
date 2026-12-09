@@ -122,6 +122,19 @@ whether the page refreshes by returned list (like Dictionary) or an event.
   dictated text), store (add, edit, delete, duplicate, limits), pipeline with fakes (plain
   snippet → plain paste; formatted → HTML + plain; no snippet → unchanged), stats use spoken words.
 - `pnpm build` passes.
-- By hand: add a formatted signature; dictate it into Gmail or Slack (formatted), Word
-  (formatted) and Notepad (plain with list markers); say it mid-sentence; restart and it is
-  still there; edit and delete it.
+- **End-to-end, scripted (agreed with Kevin 2026-12-09):** the built app is driven like a user.
+  - A test-only switch: when an environment variable (e.g. `UTTER_TEST_AUDIO`) names a WAV file,
+    the recorder returns that file's audio instead of the mic. Off and inert otherwise; never
+    exposed in the UI. Used with `UTTER_DATA_DIR` so the test has its own clean database.
+  - The WAVs are made offline with Windows' built-in text-to-speech (trigger alone, trigger
+    mid-sentence, a sentence with no trigger).
+  - Playwright attaches to the app's WebView2 over its remote-debugging port
+    (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=…`) and uses the Snippets
+    page: add a formatted snippet (bold, list, link), edit it, delete it, duplicate refused.
+  - The dictation hotkey is pressed and released with `SendInput`; the real speech model
+    transcribes the WAV; the paste lands in a real target and is read back:
+    Notepad (plain text, list markers), a `contenteditable` page in Chrome under Playwright
+    (bold / list / link present in the pasted HTML), and Word via COM if installed (also
+    records which font the paste arrived in, for call 10).
+  - The script lives in `scripts/` and is run by hand or by the agent, not in `cargo test`.
+- By Kevin at the end: his own voice on the Shure, in Slack and Gmail.
