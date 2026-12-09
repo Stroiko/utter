@@ -1,12 +1,17 @@
 import type { ReactNode } from "react";
 
-export type PageId = "home" | "dictionary" | "snippets" | "style" | "settings";
+export type PageId = "home" | "insights" | "dictionary" | "snippets" | "style" | "settings";
 
 const NAV: { id: PageId; label: string; icon: ReactNode }[] = [
   {
     id: "home",
     label: "Home",
     icon: <path d="M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3z" />,
+  },
+  {
+    id: "insights",
+    label: "Insights",
+    icon: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
   },
   {
     id: "dictionary",

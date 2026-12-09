@@ -1124,3 +1124,390 @@ body.indicator-body #root {
   margin-left: 14px;
   color: var(--muted);
 }
+
+/* Insights */
+
+.page.insights {
+  max-width: 1080px;
+}
+
+.ins-tabs {
+  display: flex;
+  gap: 24px;
+  margin: 20px 0 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ins-tab {
+  padding: 8px 0 10px;
+  margin-bottom: -1px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.ins-tab:hover {
+  color: var(--text);
+}
+
+.ins-tab[aria-selected="true"] {
+  color: var(--text);
+  border-bottom-color: var(--honey);
+  font-weight: 600;
+}
+
+.ins-usage,
+.ins-voice {
+  display: grid;
+  gap: 16px;
+}
+
+.ins-row {
+  display: grid;
+  gap: 16px;
+}
+
+.ins-row-top {
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+
+.ins-row-bottom {
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+}
+
+.ins-row-voice {
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+}
+
+.ins-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 20px 22px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+@media (min-width: 1100px) {
+  .ins-row-top {
+    grid-template-columns: 1fr 1fr 1.5fr;
+  }
+}
+
+.ins-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ins-big {
+  font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  font-size: var(--step-3);
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.ins-label {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.ins-title {
+  margin: 0;
+  font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  font-size: var(--step-1);
+  font-weight: 650;
+}
+
+.ins-meta {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.ins-note,
+.ins-empty {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: var(--step--1);
+}
+
+.ins-line {
+  margin: 14px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.ins-chip {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--honey-soft);
+  color: var(--honey-soft-text);
+  font-size: var(--step--1);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ins-chip-down {
+  background: var(--line);
+  color: var(--text);
+}
+
+.ins-gauge {
+  display: block;
+  width: 100%;
+  max-width: 180px;
+  margin: 14px auto 0;
+  fill: none;
+  stroke-width: 12;
+}
+
+.ins-gauge-track {
+  stroke: var(--line);
+}
+
+.ins-gauge-fill {
+  stroke: var(--honey);
+}
+
+.ins-gauge + .ins-note {
+  text-align: center;
+}
+
+.ins-fixes {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.ins-fixes div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ins-fixes dt {
+  color: var(--muted);
+}
+
+.ins-fixes dd {
+  margin: 0;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Where you dictate */
+
+.ins-apps {
+  display: grid;
+  gap: 10px;
+  margin: 18px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ins-apps li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px;
+  align-items: center;
+  gap: 14px;
+}
+
+.ins-app-bar {
+  width: var(--pct);
+  min-width: 44px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--honey);
+  color: var(--honey-ink);
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.ins-app-text {
+  display: grid;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.ins-app-name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-app-words {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Streak calendar */
+
+.ins-cal {
+  margin-top: 18px;
+  --cell-gap: 3px;
+}
+
+.ins-cal-months,
+.ins-cal-grid {
+  display: grid;
+  gap: var(--cell-gap);
+}
+
+.ins-cal-months {
+  margin-left: 34px;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.ins-cal-months span {
+  white-space: nowrap;
+}
+
+.ins-cal-body {
+  display: flex;
+  gap: 6px;
+}
+
+.ins-cal-days {
+  display: grid;
+  grid-template-rows: repeat(7, 1fr);
+  gap: var(--cell-gap);
+  width: 28px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.ins-cal-days span {
+  align-self: center;
+}
+
+.ins-cal-grid {
+  flex: 1;
+  grid-template-rows: repeat(7, auto);
+  grid-auto-flow: column;
+}
+
+.ins-cell {
+  display: inline-block;
+  aspect-ratio: 1;
+  min-width: 8px;
+  max-width: 22px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--line) 70%, var(--surface));
+}
+
+.ins-l1 { background: color-mix(in srgb, var(--honey) 45%, var(--surface)); }
+.ins-l2 { background: color-mix(in srgb, var(--honey) 65%, var(--surface)); }
+.ins-l3 { background: color-mix(in srgb, var(--honey) 85%, var(--surface)); }
+
+.ins-cal-grid .ins-cell {
+  width: 100%;
+}
+.ins-l4 { background: var(--honey); }
+
+.ins-cell-streak {
+  box-shadow: inset 0 0 0 1.5px var(--honey-text);
+}
+
+.ins-cal-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ins-cal-legend .ins-cell {
+  width: 12px;
+  min-width: 12px;
+}
+
+.ins-cal-streak-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.ins-cal-streak-key .ins-cell {
+  background: transparent;
+}
+
+/* Your voice */
+
+.ins-serif {
+  margin: 0;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: var(--step-3);
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+
+.ins-profile .ins-line {
+  max-width: 64ch;
+}
+
+.ins-stack {
+  display: grid;
+  gap: 16px;
+}
+
+.ins-quote-text {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: var(--step-1);
+  font-style: italic;
+  line-height: 1.3;
+}
+
+.ins-quote-text::before {
+  content: "\201C";
+}
+
+.ins-quote-text::after {
+  content: "\201D";
+}
+
+.ins-peak-icon {
+  width: 36px;
+  height: 36px;
+  margin-bottom: 16px;
+  padding: 7px;
+  border-radius: 8px;
+  background: var(--honey-soft);
+  fill: none;
+  stroke: var(--honey-soft-text);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.ins-foot {
+  margin-top: 28px;
+  color: var(--muted);
+  font-size: 12px;
+  font-style: italic;
+  text-align: center;
+}
