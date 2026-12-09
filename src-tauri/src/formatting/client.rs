@@ -70,6 +70,7 @@ impl CleanupServer {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
         let child = cmd.spawn().map_err(|e| anyhow::anyhow!("couldn't start the formatting server: {e}"))?;
+        end_with_utter(&child);
         let mut server = Self { child, port };
         let started = std::time::Instant::now();
         loop {
@@ -104,6 +105,43 @@ impl Formatter for CleanupServer {
                 log::warn!("formatting: no answer from the model ({})", if transport { "timed out or not reachable" } else { "error status" });
                 None
             }
+        }
+    }
+}
+
+/// Puts the server in a Windows job that's closed when Utter's process ends, however it ends
+/// (even a crash), so the server never outlives Utter holding ~600 MB.
+fn end_with_utter(child: &Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use std::sync::OnceLock;
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        // One job for the whole app; its handle is never closed, so it goes when Utter does.
+        static JOB: OnceLock<Option<isize>> = OnceLock::new();
+        let job = JOB.get_or_init(|| unsafe {
+            let job = CreateJobObjectW(None, PCWSTR::null()).ok()?;
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+            .ok()?;
+            Some(job.0 as isize)
+        });
+        let assigned = job.is_some_and(|job| unsafe {
+            AssignProcessToJobObject(HANDLE(job as *mut core::ffi::c_void), HANDLE(child.as_raw_handle())).is_ok()
+        });
+        if !assigned {
+            log::warn!("formatting: couldn't tie the server to Utter's lifetime; it's stopped on exit instead");
         }
     }
 }

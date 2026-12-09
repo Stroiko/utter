@@ -58,6 +58,18 @@ pub fn run() {
                 });
             }
             app.manage(store.clone());
+            // Smart formatting (optional cleanup model): off unless the user turned it on.
+            let events = handle.clone();
+            let formatting = formatting::manager::FormattingManager::new(
+                store.clone(),
+                formatting::client::server_exe(&app.path().resource_dir()?),
+                Box::new(move |status| {
+                    let _ = events.emit("utter://formatting", status);
+                }),
+            );
+            app.manage(formatting.clone());
+            formatting.resume();
+            let formatter = formatting.formatter();
             let (work_tx, work_rx) = mpsc::channel::<Work>();
             let engine = Engine::new(work_tx.clone());
             app.manage(engine.clone());
@@ -68,7 +80,7 @@ pub fn run() {
             let prompt = handle.clone();
             let watcher = Watcher::spawn(engine, store.clone(), declined, Box::new(move |s| corrections::suggest::offer(&prompt, s)))?;
             std::thread::Builder::new().name("utter-dictation".into()).spawn(move || {
-                if let Err(e) = dictation_loop(handle.clone(), store, watcher, work_tx, work_rx) {
+                if let Err(e) = dictation_loop(handle.clone(), store, watcher, formatter, work_tx, work_rx) {
                     log::error!("dictation unavailable: {e:#}");
                     handle.state::<AppErrors>().report(&handle, ErrorKind::Dictation, format!("{e:#}"));
                 }
@@ -78,6 +90,9 @@ pub fn run() {
         // The prompt and indicator windows stay alive (hidden), so closing the main window must quit Utter.
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(fm) = window.app_handle().try_state::<Arc<formatting::manager::FormattingManager>>() {
+                    fm.shutdown();
+                }
                 window.app_handle().exit(0);
             }
         })
@@ -102,6 +117,11 @@ pub fn run() {
             commands::mic_list,
             commands::theme_get,
             commands::theme_set,
+            commands::formatting_status,
+            commands::formatting_set_enabled,
+            commands::formatting_download,
+            commands::formatting_cancel_download,
+            commands::formatting_remove,
             commands::suggestion_current,
             commands::suggestion_accept,
             commands::suggestion_dismiss
@@ -133,7 +153,14 @@ fn open_store(app: &AppHandle) -> Store {
 
 /// Owns the warm model and runs one dictation at a time, in the order hotkey events arrive.
 /// The keyboard hook is only installed once everything it drives is ready.
-fn dictation_loop(app: AppHandle, store: Arc<Store>, watcher: Watcher, work_tx: Sender<Work>, work: Receiver<Work>) -> anyhow::Result<()> {
+fn dictation_loop(
+    app: AppHandle,
+    store: Arc<Store>,
+    watcher: Watcher,
+    formatter: Box<dyn pipeline::Formatter>,
+    work_tx: Sender<Work>,
+    work: Receiver<Work>,
+) -> anyhow::Result<()> {
     let t0 = Instant::now();
     let transcriber = ParakeetTranscriber::load(&default_model_dir(), Device::Cpu)?;
     let mic_store = store.clone();
@@ -147,6 +174,7 @@ fn dictation_loop(app: AppHandle, store: Arc<Store>, watcher: Watcher, work_tx: 
     }));
     let vocab_store = store.clone();
     dictation.set_vocabulary_source(Box::new(move || dictionary_words(&vocab_store)));
+    dictation.set_formatter(formatter);
 
     let (hotkey_tx, hotkey_rx) = mpsc::channel::<HotkeyEvent>();
     std::thread::Builder::new().name("utter-hotkey-forward".into()).spawn(move || {
@@ -203,12 +231,13 @@ fn dictation_loop(app: AppHandle, store: Arc<Store>, watcher: Watcher, work_tx: 
             ChordOutput::PttUp => {
                 if let Some(r) = dictation.on_ptt_up() {
                     log::info!(
-                        "dictated {} chars | audio {} ms | asr {} ms | release->paste {} ms | {}",
+                        "dictated {} chars | audio {} ms | asr {} ms | release->paste {} ms | {} | formatting {:?}",
                         r.text.chars().count(),
                         r.audio_ms,
                         r.asr_ms,
                         r.total_ms,
-                        if r.pasted { "pasted" } else { "left on clipboard" }
+                        if r.pasted { "pasted" } else { "left on clipboard" },
+                        r.formatted
                     );
                     let entry = record_history(&app, &store, &audio_dir, &r);
                     watch_for_corrections(&watcher, entry.as_ref(), r);
