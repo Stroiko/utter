@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "e2e:snippets": "node scripts/e2e/snippets.mjs",
-    "e2e:snippets:ui": "node scripts/e2e/snippets.mjs --ui-only"
+    "e2e:snippets:ui": "node scripts/e2e/snippets.mjs --ui-only",
+    "e2e:shortcuts": "node scripts/e2e/shortcuts.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

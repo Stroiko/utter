@@ -279,7 +279,15 @@ impl ChordTracker {
                     return r;
                 }
             }
-            Mode::WaitRelease => return r,
+            Mode::WaitRelease => {
+                // A shortcut already fired on an earlier key of this press (Ctrl+Win stops
+                // hands-free before the Space of Ctrl+Win+Space lands). The rest of that shortcut
+                // is still hidden from the app, or Windows would act on Win+Space.
+                let rest = matches!(k, Key::Other(_)) && [s.push_to_talk, s.hands_free, s.paste_last].iter().any(|c| self.completes(c, k));
+                if !rest {
+                    return r;
+                }
+            }
         }
         // The key that set off a shortcut is hidden from the app (modifiers never are).
         if matches!(k, Key::Other(_)) {
@@ -585,6 +593,19 @@ mod tests {
         assert_eq!(r.outputs, vec![], "Ctrl is still held: recording isn't finished");
         let r = windows_sees(no_mods(), &mut t, Up(Ctrl));
         assert_eq!(r.outputs, vec![CaptureDone(Combo::mods_only(true, false, true, false))]);
+    }
+
+    #[test]
+    fn stopping_hands_free_with_its_own_shortcut_hides_the_space() {
+        let mut t = t();
+        outs(&mut t, &[Down(Ctrl), Down(Win), Down(Other(SPACE)), Up(Other(SPACE)), Up(Win), Up(Ctrl)]);
+        // Ctrl+Win alone already stops it; the Space that follows must not reach Windows.
+        assert_eq!(outs(&mut t, &[Down(Ctrl)]), vec![]);
+        assert!(t.feed(Down(Win)).outputs.contains(&PttUp));
+        assert_eq!(t.feed(Down(Other(SPACE))), Reaction { outputs: vec![], swallow: true });
+        assert_eq!(t.feed(Up(Other(SPACE))), Reaction { outputs: vec![], swallow: true });
+        // Another key in the same press is not part of a shortcut, so it goes through.
+        assert_eq!(t.feed(Down(Other(Z))), Reaction { outputs: vec![], swallow: false });
     }
 
     #[test]
