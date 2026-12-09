@@ -8,6 +8,7 @@ mod combo;
 
 pub use combo::{combo_for, PasteCombo};
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -112,7 +113,8 @@ pub const DEFAULT_RESTORE_DELAY: Duration = Duration::from_millis(250);
 const MODIFIER_RELEASE_TIMEOUT: Duration = Duration::from_millis(1000);
 
 /// The real Windows clipboard. Our writes are kept out of clipboard history (Win+V) and cloud
-/// clipboard sync, so dictations don't pile up there.
+/// clipboard sync, so dictations don't pile up there. Plain text gets Windows line breaks here,
+/// and only here: everything before the clipboard (history, the HTML) keeps `\n`.
 pub struct SystemClipboard(arboard::Clipboard);
 
 impl SystemClipboard {
@@ -127,12 +129,31 @@ impl Clipboard for SystemClipboard {
     }
     fn set_text(&mut self, s: &str) -> anyhow::Result<()> {
         use arboard::SetExtWindows;
-        Ok(self.0.set().exclude_from_history().exclude_from_cloud().text(s)?)
+        Ok(self.0.set().exclude_from_history().exclude_from_cloud().text(crlf(s))?)
     }
     fn set_html(&mut self, html: &str, plain: &str) -> anyhow::Result<()> {
         use arboard::SetExtWindows;
-        Ok(self.0.set().exclude_from_history().exclude_from_cloud().html(html, Some(plain))?)
+        Ok(self.0.set().exclude_from_history().exclude_from_cloud().html(Cow::Borrowed(html), Some(crlf(plain)))?)
     }
+}
+
+/// Windows line breaks for the real clipboard: classic Win32 edit boxes run bare-`\n` lines
+/// together. Every `\n` not already preceded by `\r` becomes `\r\n`; text without line breaks is
+/// passed through untouched.
+fn crlf(text: &str) -> Cow<'_, str> {
+    if !text.contains('\n') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + text.matches('\n').count());
+    let mut prev = None;
+    for c in text.chars() {
+        if c == '\n' && prev != Some('\r') {
+            out.push('\r');
+        }
+        out.push(c);
+        prev = Some(c);
+    }
+    Cow::Owned(out)
 }
 
 /// Sends the paste keystroke with SendInput.
@@ -318,6 +339,19 @@ mod tests {
         let (mut p, log) = paster(Some("old"));
         assert_eq!(p.paste(&Payload::plain("hello"), &target("notepad.exe")).unwrap(), PasteOutcome::Pasted);
         assert_eq!(*log.lock().unwrap(), vec!["get", "set(hello)", "send(CtrlV)", "set(old)"]);
+    }
+
+    #[test]
+    fn crlf_turns_bare_line_breaks_into_windows_ones() {
+        assert_eq!(crlf("a\nb"), "a\r\nb");
+        assert_eq!(crlf("a\n\nb\n"), "a\r\n\r\nb\r\n");
+        assert_eq!(crlf("a\r\nb\nc"), "a\r\nb\r\nc");
+    }
+
+    #[test]
+    fn crlf_leaves_windows_line_breaks_and_single_lines_alone() {
+        assert_eq!(crlf("a\r\nb"), "a\r\nb");
+        assert!(matches!(crlf("one line, no breaks"), Cow::Borrowed("one line, no breaks")));
     }
 
     #[test]
