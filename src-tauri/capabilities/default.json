@@ -1,11 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window, the suggestion prompt and the listening pill",
+  "description": "Capability for the main window, the suggestion prompt, the listening pill and the copy card",
   "windows": [
     "main",
     "suggest",
-    "indicator"
+    "indicator",
+    "copycard"
   ],
   "permissions": [
     "core:default"
