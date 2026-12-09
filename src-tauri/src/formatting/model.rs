@@ -1,0 +1,170 @@
+//! The cleanup model file: where it lives, the release it downloads from, and its checksum.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+pub const MODEL_FILE: &str = "utter-cleanup-q4_k_m.gguf";
+/// Cleanup model v1 (training round 4).
+pub const MODEL_SHA256: &str = "4dc8cce87d6fc71d9c12f5e25f34be5555852d755483f4abf96071aa5fdfc7c4";
+pub const MODEL_BYTES: u64 = 396_704_608;
+/// The GitHub Release asset. A placeholder until the repo exists (Kevin, 2026-12-08); then:
+/// `https://github.com/<owner>/<repo>/releases/download/cleanup-model-v1/utter-cleanup-q4_k_m.gguf`.
+pub const RELEASE_URL: Option<&str> = None;
+
+/// `UTTER_CLEANUP_MODEL` (a local file, for development before the release is public), else
+/// `%LOCALAPPDATA%\Utter\models\cleanup\<MODEL_FILE>`.
+pub fn model_path_from(env: Option<OsString>, localappdata: Option<OsString>) -> PathBuf {
+    if let Some(p) = env.filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    let base = localappdata.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    base.join("Utter").join("models").join("cleanup").join(MODEL_FILE)
+}
+
+pub fn model_path() -> PathBuf {
+    model_path_from(std::env::var_os("UTTER_CLEANUP_MODEL"), std::env::var_os("LOCALAPPDATA"))
+}
+
+/// The model is on disk with the expected size (its hash was checked when it was downloaded).
+/// A development override only has to exist.
+pub fn is_ready() -> bool {
+    let path = model_path();
+    match std::fs::metadata(&path) {
+        Ok(m) if std::env::var_os("UTTER_CLEANUP_MODEL").is_some_and(|p| !p.is_empty()) => m.is_file(),
+        Ok(m) => m.len() == MODEL_BYTES,
+        Err(_) => false,
+    }
+}
+
+pub fn sha256_file(path: &Path) -> anyhow::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Checks a finished download and moves it into place. A bad file is deleted, never used.
+pub fn finish_download(part: &Path, dest: &Path, expected_len: u64, expected_sha256: &str) -> anyhow::Result<()> {
+    let check = || -> anyhow::Result<()> {
+        let len = std::fs::metadata(part)?.len();
+        anyhow::ensure!(len == expected_len, "the download was incomplete ({len} of {expected_len} bytes)");
+        anyhow::ensure!(sha256_file(part)? == expected_sha256, "the downloaded file didn't match its checksum");
+        Ok(())
+    };
+    if let Err(e) = check() {
+        let _ = std::fs::remove_file(part);
+        return Err(e);
+    }
+    if dest.exists() {
+        std::fs::remove_file(dest)?;
+    }
+    std::fs::rename(part, dest)?;
+    Ok(())
+}
+
+/// Downloads the model from `url` into place, reporting (bytes so far, total). Stops early when
+/// `cancel` is set. Any failure leaves no partial file behind.
+pub fn download(url: &str, progress: &mut dyn FnMut(u64, u64), cancel: &AtomicBool) -> anyhow::Result<()> {
+    use std::io::{Read, Write};
+    use std::sync::atomic::Ordering;
+    let dest = model_path();
+    let dir = dest.parent().ok_or_else(|| anyhow::anyhow!("bad model path"))?;
+    std::fs::create_dir_all(dir)?;
+    let part = dest.with_extension("part");
+    let result = (|| -> anyhow::Result<()> {
+        let response = ureq::get(url).timeout(std::time::Duration::from_secs(60 * 30)).call()?;
+        let mut reader = response.into_reader();
+        let mut file = std::fs::File::create(&part)?;
+        let mut buf = vec![0u8; 1 << 16];
+        let mut done = 0u64;
+        loop {
+            anyhow::ensure!(!cancel.load(Ordering::Relaxed), "download cancelled");
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n])?;
+            done += n as u64;
+            progress(done, MODEL_BYTES);
+        }
+        file.flush()?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    finish_download(&part, &dest, MODEL_BYTES, MODEL_SHA256)
+}
+
+/// Deletes the downloaded model (a development override is left alone).
+pub fn remove() -> anyhow::Result<()> {
+    if std::env::var_os("UTTER_CLEANUP_MODEL").is_some_and(|p| !p.is_empty()) {
+        return Ok(());
+    }
+    let path = model_path();
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str, bytes: &[u8]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("utter-model-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        p
+    }
+
+    #[test]
+    fn sha256_of_known_bytes() {
+        let p = temp("abc.bin", b"abc");
+        assert_eq!(sha256_file(&p).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
+    fn verify_rejects_wrong_hash_and_removes_part() {
+        let part = temp("bad.part", b"abc");
+        let dest = part.with_extension("gguf");
+        assert!(finish_download(&part, &dest, 3, &"0".repeat(64)).is_err());
+        assert!(!part.exists(), "a bad download is deleted");
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn verify_rejects_wrong_length() {
+        let part = temp("short.part", b"ab");
+        let dest = part.with_extension("gguf");
+        assert!(finish_download(&part, &dest, 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad").is_err());
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn verify_accepts_and_moves_a_good_download() {
+        let part = temp("good.part", b"abc");
+        let dest = part.with_extension("gguf");
+        finish_download(&part, &dest, 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad").unwrap();
+        assert!(dest.exists() && !part.exists());
+    }
+
+    #[test]
+    fn env_override_wins() {
+        assert_eq!(model_path_from(Some("D:/m.gguf".into()), Some("C:/L".into())), PathBuf::from("D:/m.gguf"));
+        assert_eq!(model_path_from(None, Some("C:/L".into())), PathBuf::from("C:/L").join("Utter").join("models").join("cleanup").join(MODEL_FILE));
+    }
+}
