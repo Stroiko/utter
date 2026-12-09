@@ -19,9 +19,13 @@ const SHIFT_INSERT_APPS: &[&str] = &[
     "putty.exe",
 ];
 
+/// Shells that paste with Ctrl+V but still run what's typed: the PowerShell ISE console.
+const OTHER_TERMINALS: &[&str] = &["powershell_ise.exe"];
+
 /// Terminals and editors with built-in terminals, where a pasted line break can run a command.
 pub fn is_terminal(process_name: &str) -> bool {
-    SHIFT_INSERT_APPS.contains(&process_name.to_ascii_lowercase().as_str())
+    let name = process_name.to_ascii_lowercase();
+    SHIFT_INSERT_APPS.contains(&name.as_str()) || OTHER_TERMINALS.contains(&name.as_str())
 }
 
 pub fn combo_for(process_name: &str) -> PasteCombo {
@@ -42,6 +46,8 @@ mod tests {
         assert_eq!(combo_for("windowsterminal.exe"), PasteCombo::ShiftInsert);
         assert_eq!(combo_for("Cursor.exe"), PasteCombo::ShiftInsert);
         assert!(is_terminal("mintty.exe"), "Git Bash");
+        assert!(is_terminal("PowerShell_ISE.exe"));
+        assert_eq!(combo_for("powershell_ise.exe"), PasteCombo::CtrlV);
     }
 
     #[test]

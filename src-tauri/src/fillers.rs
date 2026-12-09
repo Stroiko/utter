@@ -45,8 +45,22 @@ fn kept_in_context(toks: &[Token], i: usize, quoted: bool) -> bool {
     let core = |j: usize| toks[j].core.to_lowercase();
     let pair_after = i + 1 < toks.len() && toks[i].trail.is_empty() && affirmative_pair(&core(i), &core(i + 1));
     let pair_before = i > 0 && toks[i - 1].trail.is_empty() && affirmative_pair(&core(i - 1), &core(i));
-    let unit = i > 0 && core(i) == "hm" && toks[i - 1].core.ends_with(|c: char| c.is_ascii_digit()) && toks[i - 1].trail.is_empty();
-    quoted || pair_after || pair_before || unit
+    // "5 hm" (hectometres), "25 um" (micrometres, as typed without µ).
+    let unit = i > 0
+        && matches!(core(i).as_str(), "hm" | "um")
+        && toks[i - 1].core.ends_with(|c: char| c.is_ascii_digit())
+        && toks[i - 1].trail.is_empty();
+    // "Er, Yb, and Lu": erbium in a list of element symbols.
+    let element = toks[i].core == "Er" && toks.get(i + 1).is_some_and(|t| is_element_symbol(&t.core));
+    quoted || pair_after || pair_before || unit || element
+}
+
+/// Looks like an element symbol: "Yb", "N" (not "I" or "A", which start sentences).
+fn is_element_symbol(w: &str) -> bool {
+    let mut cs = w.chars();
+    let first_ok = cs.next().is_some_and(|c| c.is_ascii_uppercase());
+    let rest: Vec<char> = cs.collect();
+    first_ok && rest.len() <= 1 && rest.iter().all(char::is_ascii_lowercase) && !matches!(w, "I" | "A")
 }
 
 /// Which words sit inside a quoted phrase: double quotes (straight or curly) or curly/straight
@@ -144,6 +158,9 @@ pub fn remove(text: &str) -> String {
             tok.trail.remove(0);
         }
         carried_lead.push_str(&tok.lead);
+        // A closing bracket left after that belongs to the words before: "(x + y um)" -> "(x + y)".
+        let closers: String = tok.trail.chars().filter(|c| matches!(c, ')' | ']')).collect();
+        tok.trail.retain(|c| !matches!(c, ')' | ']'));
         if ends_sentence(&tok.trail) {
             // "know, um." -> "know."; the full stop moves to the word before. After an
             // abbreviation's own full stop ("etc. um?"), only a ? or ! moves.
@@ -167,6 +184,9 @@ pub fn remove(text: &str) -> String {
                 }
             }
             capitalize_next |= sentence_start;
+        }
+        if let Some(prev) = out.last_mut() {
+            prev.trail.push_str(&closers);
         }
     }
     if !removed {
@@ -329,6 +349,20 @@ mod tests {
     fn symbols_are_content() {
         assert_eq!(remove("Um, \u{1f44d}"), "\u{1f44d}");
         assert_eq!(remove("Uh, +"), "+");
+    }
+
+    #[test]
+    fn units_and_element_symbols_stay() {
+        for t in ["The foil is 25 um thick.", "Er, Yb, and Lu are rare-earth elements."] {
+            assert_eq!(remove(t), t);
+        }
+        assert_eq!(remove("Er, I think so."), "I think so.");
+    }
+
+    #[test]
+    fn a_closing_bracket_after_a_filler_stays() {
+        assert_eq!(remove("Type the following: (x + y um) * z."), "Type the following: (x + y) * z.");
+        assert_eq!(remove("(Call me later, uh.)"), "(Call me later.)");
     }
 
     #[test]
