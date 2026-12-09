@@ -205,3 +205,46 @@ pub fn suggestion_dismiss(app: AppHandle, suggestions: State<Suggestions>, id: u
         log::info!("corrections: suggestion #{id} declined");
     }
 }
+
+#[derive(Serialize)]
+pub struct ThemeState {
+    pub theme: crate::theme::Theme,
+    /// CSS custom properties for the windows to apply.
+    pub tokens: crate::theme::Tokens,
+    pub presets: Vec<crate::theme::PresetInfo>,
+}
+
+fn theme_state(theme: crate::theme::Theme) -> ThemeState {
+    let tokens = crate::theme::tokens(&theme);
+    ThemeState { theme, tokens, presets: crate::theme::presets() }
+}
+
+#[tauri::command]
+pub fn theme_get(db: Db) -> ThemeState {
+    theme_state(db.theme())
+}
+
+/// Saves and applies a theme: the window frame and background now, and every window's colours
+/// through `utter://theme`.
+#[tauri::command]
+pub fn theme_set(app: AppHandle, db: Db, theme: crate::theme::Theme) -> Result<ThemeState, String> {
+    use crate::theme::{Rgb, Theme};
+    match &theme {
+        Theme::Preset { id } if !crate::theme::presets().iter().any(|p| p.id == id) => return Err("That theme doesn't exist".into()),
+        Theme::Custom { primary, secondary, tertiary } => {
+            let ok = Rgb::parse(primary).is_some()
+                && Rgb::parse(secondary).is_some()
+                && tertiary.as_deref().is_none_or(|t| t.is_empty() || Rgb::parse(t).is_some());
+            if !ok {
+                return Err("Colours must look like #rrggbb".into());
+            }
+        }
+        _ => {}
+    }
+    db.set_theme(&theme).map_err(err)?;
+    let state = theme_state(theme);
+    crate::apply_window_theme(&app, &state.theme);
+    let _ = app.emit("utter://theme", &state.tokens);
+    log::info!("settings: theme changed");
+    Ok(state)
+}
