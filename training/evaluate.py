@@ -22,7 +22,7 @@ import urllib.request
 
 HERE = pathlib.Path(__file__).parent
 sys.path.insert(0, str(HERE))
-from guard import check  # noqa: E402
+from guard import check, words  # noqa: E402
 from handwritten_cases import CASES  # noqa: E402
 from real_misses import MISSES  # noqa: E402
 
@@ -32,7 +32,7 @@ SYSTEM = "Format this dictation. Add quotation marks, list layout and self-corre
 FORMAT_TIMEOUT_MS = 1500  # the app's limit (src-tauri/src/formatting/client.rs)
 
 
-def ask(port: int, text: str, timeout: float = 10):
+def ask(port: int, text: str, timeout: float = 2):
     """(answer, ms) the way the app asks; the answer is None where the app would not use it (cut
     off at max_tokens, or slower than the app waits)."""
     estimate = len(text) // 3 + 16
@@ -45,7 +45,7 @@ def ask(port: int, text: str, timeout: float = 10):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             reply = r.read().decode("utf-8")
-    except (OSError, ValueError):  # timeouts, refused connections, bad HTTP: the app falls back too
+    except Exception:  # timeouts, refused or cut-off replies: the app falls back too
         return None, (time.perf_counter() - t0) * 1000
     ms = (time.perf_counter() - t0) * 1000
     if ms > FORMAT_TIMEOUT_MS:
@@ -131,8 +131,10 @@ def main():
     picked = list(rows)
     random.Random(2).shuffle(picked)
     # Noisy and spoken versions of a picked row share its text or its answer, so they go too.
-    used = {r["input"] for r in picked[:500]} | {r["output"] for r in picked[:500]}
-    unused = lambda r: not ({r["input"], r["output"], r.get("tidy")} & used)
+    # Compared by words, so a version that differs only in punctuation counts as the same row.
+    key = lambda t: " ".join(words(t)) if t else None
+    used = {key(r["input"]) for r in picked[:500]} | {key(r["output"]) for r in picked[:500]}
+    unused = lambda r: not ({key(r["input"]), key(r["output"]), key(r.get("tidy"))} & used)
     random.Random(3).shuffle(rows)
     rows = [r for r in rows if unused(r)]
     report("held-out topics (not used to pick the checkpoint)", rows[:limit], models)

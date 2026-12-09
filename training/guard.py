@@ -7,18 +7,30 @@ pastes the original instead. Every training pair must pass this check too.
 """
 
 import re
+import unicodedata
 
 # The tokenizer below is a line-by-line port of guard.rs (strip_marker, ends_clause,
 # words_with_starts), so both sides split words and sentences the same way.
 
-# Words whose full stop doesn't end a sentence ("Dr. Smith").
-ABBREVIATIONS = {"mr", "mrs", "ms", "dr", "st", "jr", "sr", "prof", "vs", "etc"}
-_CLOSERS = {'"', "'", "”", ")", "]", "»"}
+# Titles, whose full stop comes before a name and doesn't end a sentence ("Dr. Smith").
+TITLES = {"mr", "mrs", "ms", "dr", "prof"}
+_DIGITS = "0123456789"
+# Python's isspace() also counts these separators; Rust's is_whitespace() doesn't.
+_NOT_RUST_SPACE = "\x1c\x1d\x1e\x1f"
+
+
+def _is_alnum(c: str) -> bool:
+    """Close to Rust's char::is_alphanumeric: letters and numbers, plus the combining vowel signs
+    (Mn/Mc) that Unicode counts as alphabetic, as in "का"."""
+    return c.isalnum() or unicodedata.category(c) in ("Mn", "Mc")
 
 
 def _strip_marker(line: str) -> tuple[str, bool]:
     """A leading list marker: "1." "1)" "-" "*" "•", followed by a space."""
-    t = line.lstrip()
+    i = 0
+    while i < len(line) and line[i].isspace() and line[i] not in _NOT_RUST_SPACE:
+        i += 1
+    t = line[i:]
     digits = len(t) - len(t.lstrip("0123456789"))
     if digits:
         rest = t[digits:]
@@ -33,13 +45,12 @@ def _strip_marker(line: str) -> tuple[str, bool]:
 
 def _ends_clause(chars: list[str], i: int, prev: str | None) -> bool:
     c = chars[i]
-    if c in "。！？":
+    if c in "。！？!?;…":
         return True
-    if c in ".!?;:…":
-        if c == "." and prev in ABBREVIATIONS:
-            return False
-        nxt = next((n for n in chars[i + 1:] if n not in _CLOSERS), None)
-        return nxt is None or nxt.isspace()
+    if c in ".:":
+        in_number = i > 0 and chars[i - 1] in _DIGITS and i + 1 < len(chars) and chars[i + 1] in _DIGITS
+        title = c == "." and prev in TITLES
+        return not in_number and not title
     return False
 
 
@@ -58,8 +69,8 @@ def _words_with_starts(text: str) -> list[tuple[str, bool]]:
         sentence_start, cur, cur_start = True, "", False
         chars = ["'" if c in "’‘" else c for c in line]
         for i, c in enumerate(chars):
-            inner_apostrophe = c == "'" and cur != "" and i + 1 < len(chars) and chars[i + 1].isalnum()
-            if c.isalnum() or inner_apostrophe:
+            inner_apostrophe = c == "'" and cur != "" and i + 1 < len(chars) and _is_alnum(chars[i + 1])
+            if _is_alnum(c) or inner_apostrophe:
                 if cur == "":
                     cur_start, sentence_start = sentence_start, False
                 cur += c.lower()
@@ -189,4 +200,10 @@ if __name__ == "__main__":
     assert check("Meet at 2:30, actually 3:00.", "Meet at 3:00.")
     assert not check("İstanbul", "I stanbul")
     assert check("Let us meet at 2 actually 3.", "Let us meet at 3.")
+    assert not check("I said no!I will appeal.", "I will appeal.")
+    assert not check("I can wait;I have all afternoon.", "I have all afternoon.")
+    assert not check("We moved to Main St. Actually, we still own the old house.", "We still own the old house.")
+    assert not check("We bought tape, etc. I mean it.", "We bought it.")
+    assert not check("का", "क")  # a vowel sign is part of its word, as in Rust
+    assert not check("I said no.\x1cI will appeal.", "I will appeal.")
     print("guard ok")

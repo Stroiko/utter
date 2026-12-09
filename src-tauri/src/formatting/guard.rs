@@ -36,21 +36,22 @@ fn strip_marker(line: &str) -> (&str, bool) {
     (line, false)
 }
 
-/// Words whose full stop doesn't end a sentence ("Dr. Smith").
-const ABBREVIATIONS: &[&str] = &["mr", "mrs", "ms", "dr", "st", "jr", "sr", "prof", "vs", "etc"];
+/// Titles, whose full stop comes before a name and doesn't end a sentence ("Dr. Smith"). Not
+/// "St." or "etc.": those can end one, and when in doubt the guard must see a boundary.
+const TITLES: &[&str] = &["mr", "mrs", "ms", "dr", "prof"];
 
-/// Does `chars[i]` end a sentence or clause? Full-width 。！？ always do. ". ! ? ; : …" do when
-/// a space or the end follows (closing quotes and brackets skipped), so "2.5" and "2:30" don't,
-/// and a full stop after an abbreviation doesn't. `prev` is the word right before it, if any.
+/// Does `chars[i]` end a sentence or clause? Every ". ! ? ; : …" and full-width 。！？ does, with
+/// or without a space after it, except a "." or ":" between digits ("2.5", "2:30") and the full
+/// stop after a title. Erring towards a boundary only ever rejects a correction, never loses text.
+/// `prev` is the word right before it, if any.
 fn ends_clause(chars: &[char], i: usize, prev: Option<&str>) -> bool {
     match chars[i] {
-        '\u{3002}' | '\u{FF01}' | '\u{FF1F}' => true,
-        c @ ('.' | '!' | '?' | ';' | ':' | '\u{2026}') => {
-            if c == '.' && prev.is_some_and(|w| ABBREVIATIONS.contains(&w)) {
-                return false;
-            }
-            let next = chars[i + 1..].iter().find(|n| !matches!(n, '"' | '\'' | '\u{201D}' | ')' | ']' | '\u{BB}'));
-            next.is_none_or(|n| n.is_whitespace())
+        '\u{3002}' | '\u{FF01}' | '\u{FF1F}' | '!' | '?' | ';' | '\u{2026}' => true,
+        c @ ('.' | ':') => {
+            let digit = |j: Option<usize>| j.and_then(|j| chars.get(j)).is_some_and(char::is_ascii_digit);
+            let in_number = digit(i.checked_sub(1)) && digit(Some(i + 1));
+            let title = c == '.' && prev.is_some_and(|w| TITLES.contains(&w));
+            !in_number && !title
         }
         _ => false,
     }
@@ -270,6 +271,14 @@ mod tests {
     fn a_clause_is_not_a_correction() {
         assert!(!check("I can wait; I have all afternoon.", "I have all afternoon."));
         assert!(!check("I can wait: I have all afternoon.", "I have all afternoon."));
+        assert!(!check("I can wait;I have all afternoon.", "I have all afternoon."));
+        assert!(!check("I said no!I will appeal.", "I will appeal."));
+    }
+
+    #[test]
+    fn an_abbreviation_that_ends_a_sentence_still_ends_it() {
+        assert!(!check("We moved to Main St. Actually, we still own the old house.", "We still own the old house."));
+        assert!(!check("We bought tape, etc. I mean it.", "We bought it."));
     }
 
     #[test]
@@ -283,6 +292,8 @@ mod tests {
     fn unicode_cases_match_the_python_guard() {
         assert!(!check("\u{130}stanbul", "I stanbul"));
         assert!(check("Let us meet at 2\u{2028}actually 3.", "Let us meet at 3."));
+        assert!(!check("\u{915}\u{93e}", "\u{915}"));
+        assert!(!check("I said no.\u{1c}I will appeal.", "I will appeal."));
     }
 
     #[test]
