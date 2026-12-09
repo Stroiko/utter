@@ -510,6 +510,11 @@ input {
   overflow-wrap: anywhere;
 }
 
+/* A snippet's text is shown as saved, with its line breaks. */
+.entry-text-snippet {
+  white-space: pre-wrap;
+}
+
 /* Each word is a button so a misheard one can be fixed in place. */
 .w {
   padding: 0;

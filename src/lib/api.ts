@@ -56,6 +56,8 @@ export interface HistoryEntry {
   pasted: boolean;
   has_audio: boolean;
   for_testing: boolean;
+  /** True when a snippet expanded in this dictation; such rows can't be edited or retried */
+  snippet: boolean;
 }
 
 export interface Stats {
