@@ -15,6 +15,15 @@ const CORRECTION_CUES: &[&[&str]] = &[
     &["actually"], &["no"], &["i", "mean"], &["sorry"], &["wait"], &["or", "rather"], &["scratch", "that"],
     &["make", "it"], &["make", "that"], &["sorry", "i", "meant"], &["no", "i", "meant"],
 ];
+/// The cues explicit enough to restart a sentence that opens with a pronoun ("I said it, or
+/// rather, I implied it"). After a pronoun, bare "no", "wait", "sorry" or "I mean" are too often
+/// what the speaker means: "I said no, I stand by it", "I am sorry, I can't come".
+const PRONOUN_RESTART_CUES: &[&[&str]] = &[&["sorry", "i", "meant"], &["no", "i", "meant"], &["or", "rather"], &["scratch", "that"]];
+/// Sentence openers that make a repeated first word weak evidence of a restart.
+const PRONOUNS: &[&str] = &[
+    "i", "we", "you", "he", "she", "they", "it", "this", "that", "there", "i'm", "we're", "you're", "he's", "she's",
+    "they're", "it's", "i'll", "we'll", "i've", "we've",
+];
 /// The longest self-correction that may be removed, cue included.
 const MAX_CORRECTION_DROP: usize = 8;
 
@@ -153,12 +162,11 @@ fn is_correction(input: &[(String, bool)], output: &[String]) -> bool {
         let may_start_here = !input[start].1 || same_slot;
         let one_sentence = input[start + 1..start + gone].iter().all(|(_, s)| !s) && (!words_after || !input[start + gone].1);
         let rest_matches = input[..start].iter().chain(&input[start + gone..]).map(|(w, _)| w).eq(output.iter());
-        may_start_here
-            && one_sentence
-            && words_after
-            && rest_matches
-            // A correction replaces something said before the cue: "2, actually" (not a lone "Actually,").
-            && CORRECTION_CUES.iter().any(|cue| run.len() > cue.len() && run[run.len() - cue.len()..].iter().copied().eq(cue.iter().copied()))
+        // A correction replaces something said before the cue: "2, actually" (not a lone "Actually,").
+        let ends_in = |cues: &[&[&str]]| cues.iter().any(|cue| run.len() > cue.len() && run[run.len() - cue.len()..].iter().copied().eq(cue.iter().copied()));
+        let pronoun_restart = input[start].1 && PRONOUNS.contains(&input[start].0.as_str());
+        let cue_ok = if pronoun_restart { ends_in(PRONOUN_RESTART_CUES) } else { ends_in(CORRECTION_CUES) };
+        may_start_here && one_sentence && words_after && rest_matches && cue_ok
     })
 }
 
@@ -255,6 +263,15 @@ mod tests {
         assert!(check("The cat, I mean the dog, sat on the mat.", "The dog sat on the mat."));
         assert!(check("We're done. The red one, no wait, the blue one fits.", "We're done. The blue one fits."));
         assert!(check("Send it to Tom, no, I meant Sarah.", "Send it to Sarah."));
+        assert!(check("I said it, or rather, I implied it.", "I implied it."));
+    }
+
+    #[test]
+    fn a_pronoun_restart_needs_an_explicit_cue() {
+        assert!(!check("I said no, I stand by my decision.", "I stand by my decision."));
+        assert!(!check("I am sorry, I can't come.", "I can't come."));
+        assert!(!check("I know what I mean, I think.", "I think."));
+        assert!(!check("I can wait, I have time.", "I have time."));
     }
 
     #[test]

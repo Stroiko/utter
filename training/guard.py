@@ -106,6 +106,11 @@ def words(text: str) -> list[str]:
 
 CORRECTION_CUES = [["actually"], ["no"], ["i", "mean"], ["sorry"], ["wait"], ["or", "rather"],
                    ["scratch", "that"], ["make", "it"], ["make", "that"], ["sorry", "i", "meant"], ["no", "i", "meant"]]
+# After a sentence-opening pronoun, only these explicit cues mark a restart ("I said no, I stand by
+# it" is not a correction).
+PRONOUN_RESTART_CUES = [["sorry", "i", "meant"], ["no", "i", "meant"], ["or", "rather"], ["scratch", "that"]]
+PRONOUNS = {"i", "we", "you", "he", "she", "they", "it", "this", "that", "there", "i'm", "we're", "you're",
+            "he's", "she's", "they're", "it's", "i'll", "we'll", "i've", "we've"}
 
 
 def _sentence_starts(text: str) -> list[bool]:
@@ -154,7 +159,8 @@ def _is_correction(wi: list[str], starts: list[bool], wo: list[str]) -> bool:
         same_slot = after and wi[start] == wi[start + gone]
         one_sentence = not any(starts[start + 1:start + gone]) and not (after and starts[start + gone])
         if ((not starts[start] or same_slot) and one_sentence and after and wi[:start] + wi[start + gone:] == wo
-                and any(len(run) > len(c) and run[-len(c):] == c for c in CORRECTION_CUES)):
+                and any(len(run) > len(c) and run[-len(c):] == c
+                        for c in (PRONOUN_RESTART_CUES if starts[start] and wi[start] in PRONOUNS else CORRECTION_CUES))):
             return True
     return False
 
@@ -206,4 +212,8 @@ if __name__ == "__main__":
     assert not check("We bought tape, etc. I mean it.", "We bought it.")
     assert not check("का", "क")  # a vowel sign is part of its word, as in Rust
     assert not check("I said no.\x1cI will appeal.", "I will appeal.")
+    assert check("I said it, or rather, I implied it.", "I implied it.")
+    assert not check("I said no, I stand by my decision.", "I stand by my decision.")
+    assert not check("I am sorry, I can't come.", "I can't come.")
+    assert check("The cat, I mean the dog, sat on the mat.", "The dog sat on the mat.")
     print("guard ok")
