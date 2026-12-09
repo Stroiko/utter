@@ -76,6 +76,11 @@ impl Store {
         Ok(())
     }
 
+    /// How many words are in the dictionary.
+    pub fn dictionary_count(&self) -> anyhow::Result<u32> {
+        Ok(self.conn().query_row("SELECT COUNT(*) FROM dictionary", [], |r| r.get::<_, i64>(0))? as u32)
+    }
+
     /// All words, newest first.
     pub fn words(&self) -> anyhow::Result<Vec<DictionaryWord>> {
         let conn = self.conn();

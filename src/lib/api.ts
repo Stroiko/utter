@@ -69,6 +69,54 @@ export const history = {
   retry: (id: number) => invoke<string>("history_retry", { id }),
 };
 
+export interface AppShare {
+  label: string;
+  words: number;
+  /** Share of all words, rounded */
+  pct: number;
+}
+
+export interface Usage {
+  dictations: number;
+  total_words: number;
+  wpm: number | null;
+  /** wpm ÷ 40 (typing) */
+  times_faster: number | null;
+  words_30d: number;
+  words_prev_30d: number;
+  /** vs the previous 30 days; null when there were no words then */
+  change_pct: number | null;
+  novels: number;
+  words_corrected: number;
+  dictionary_words: number;
+  streak_days: number;
+  longest_streak: number;
+  /** Local day number (days since 1970-01-01) of the calendar's first cell, a Sunday */
+  calendar_start: number;
+  today: number;
+  /** Words per day from calendar_start to today */
+  calendar: number[];
+  apps: AppShare[];
+  apps_used: number;
+}
+
+export interface Voice {
+  profile: { name: string; summary: string } | null;
+  catchphrase: string | null;
+  top_word: string | null;
+  top_corrected: string | null;
+  peak: { weekday: number; hour: number; app: string | null; title: string; summary: string } | null;
+}
+
+export interface Insights {
+  usage: Usage;
+  voice: Voice;
+}
+
+export const insights = {
+  get: () => invoke<Insights>("insights_get", { tzOffsetMin: -new Date().getTimezoneOffset() }),
+};
+
 /** A dictation was just recorded. */
 export function onDictation(handler: (entry: HistoryEntry) => void): Promise<UnlistenFn> {
   return listen<HistoryEntry>("utter://dictation", (e) => handler(e.payload));

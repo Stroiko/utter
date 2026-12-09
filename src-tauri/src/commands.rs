@@ -63,6 +63,14 @@ pub fn history_stats(db: Db, tz_offset_min: i32) -> Result<Stats, String> {
     db.stats(unix_now(), tz_offset_min).map_err(err)
 }
 
+/// Everything on the Insights page. `tz_offset_min` as for `history_stats`.
+#[tauri::command]
+pub fn insights_get(db: Db, tz_offset_min: i32) -> Result<crate::insights::Insights, String> {
+    let rows = db.insight_rows().map_err(err)?;
+    let dictionary = db.dictionary_count().map_err(err)?;
+    Ok(crate::insights::compute(&rows, dictionary, unix_now(), tz_offset_min))
+}
+
 #[tauri::command]
 pub fn history_delete(db: Db, id: i64) -> Result<(), String> {
     history::delete(&db, &audio_dir(), id).map_err(err)?;
