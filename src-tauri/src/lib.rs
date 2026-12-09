@@ -6,6 +6,7 @@ pub mod engine;
 pub mod errors;
 pub mod eval;
 pub mod foreground;
+pub mod formatting;
 pub mod history;
 pub mod indicator;
 pub mod insights;
