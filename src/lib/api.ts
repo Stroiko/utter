@@ -337,3 +337,21 @@ export const shortcuts = {
 export function onShortcutKeys(handler: (keys: string[]) => void): Promise<UnlistenFn> {
   return listen<string[]>("utter://shortcut-keys", (e) => handler(e.payload));
 }
+
+export interface UpdateInfo {
+  current: string;
+  /** The latest release's version, or null if none is published. */
+  latest: string | null;
+  newer: boolean;
+  notes_url: string | null;
+  /** One setup file with a published checksum: Utter can install it itself. */
+  installable: boolean;
+}
+
+/** Check for updates: nothing is asked of GitHub unless the user clicks. */
+export const updates = {
+  check: () => invoke<UpdateInfo>("update_check"),
+  /** Downloads and starts the installer of `version` (the one offered); Utter then quits. */
+  install: (version: string) => invoke<void>("update_install", { version }),
+  openNotes: (url: string) => invoke<void>("update_open_notes", { url }),
+};

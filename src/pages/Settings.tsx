@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Appearance } from "../components/Appearance";
 import { Shortcuts } from "../components/Shortcuts";
 import { Formatting } from "../components/Formatting";
+import { Updates } from "../components/Updates";
 import { autostart as autostartApi, mics as micApi, settings as api, type Mics, type Settings as SettingsData } from "../lib/api";
 
 export function Settings() {
@@ -240,6 +241,8 @@ export function Settings() {
           {error}
         </p>
       )}
+
+      <Updates />
     </section>
   );
 }

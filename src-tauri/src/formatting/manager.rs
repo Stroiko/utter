@@ -3,7 +3,7 @@
 //! so neither Settings nor a dictation ever waits on it.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -46,6 +46,8 @@ pub struct FormattingManager {
     /// Bumped on every start and stop, so a server that finishes loading after the user switched
     /// off (or on again) is discarded instead of running twice.
     generation: AtomicU64,
+    /// Servers being started on background threads (each holds its process until it's ready).
+    starting: AtomicUsize,
     notify: Notify,
 }
 
@@ -70,6 +72,7 @@ impl FormattingManager {
             state: Mutex::new(idle()),
             cancel: AtomicBool::new(false),
             generation: AtomicU64::new(0),
+            starting: AtomicUsize::new(0),
             notify,
         })
     }
@@ -120,9 +123,13 @@ impl FormattingManager {
         let start_gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.set_state(ModelState::Starting);
         let me = self.clone();
+        self.starting.fetch_add(1, Ordering::SeqCst);
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
             let result = CleanupServer::start(&me.exe, &model::model_path());
+            // Whatever happens next, this thread no longer holds a loading process once `result`
+            // is stored or dropped below.
+            let _done = StartingDone(&me.starting);
             // Switched off (or restarted) while it was loading: discard this one.
             if me.generation.load(Ordering::SeqCst) != start_gen || !me.store.smart_formatting().unwrap_or(false) {
                 drop(result);
@@ -216,6 +223,19 @@ impl FormattingManager {
         drop(lock(&self.server).take());
     }
 
+    /// Stops the server and waits (up to `limit`) for one that's still loading to be discarded,
+    /// so its files in the install folder are free. Before an update replaces them.
+    pub fn shutdown_and_wait(&self, limit: std::time::Duration) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.shutdown();
+        let deadline = std::time::Instant::now() + limit;
+        while self.starting.load(Ordering::SeqCst) > 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // A server that finished loading just as we stopped waiting.
+        self.shutdown();
+    }
+
     /// The running server stopped on its own: forget it and say so.
     fn crashed(&self) {
         let server = lock(&self.server).take();
@@ -230,6 +250,15 @@ impl FormattingManager {
     /// (or is being started or stopped right now), the transcript is pasted as it is.
     pub fn formatter(self: &Arc<Self>) -> Box<dyn Formatter> {
         Box::new(Shared(self.clone()))
+    }
+}
+
+/// Counts a start thread out of `starting` when it's done with its process (stored or dropped).
+struct StartingDone<'a>(&'a AtomicUsize);
+
+impl Drop for StartingDone<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

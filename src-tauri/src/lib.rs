@@ -10,6 +10,7 @@ pub mod eval;
 pub mod fillers;
 pub mod foreground;
 pub mod formatting;
+pub mod updates;
 pub mod history;
 pub mod indicator;
 pub mod insights;
@@ -156,6 +157,9 @@ pub fn run() {
             commands::autostart_set,
             commands::launched_at_login,
             commands::settings_set_remove_fillers,
+            commands::update_check,
+            commands::update_install,
+            commands::update_open_notes,
             commands::mic_list,
             commands::theme_get,
             commands::theme_set,

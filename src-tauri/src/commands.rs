@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use serde::Serialize;
 
@@ -545,4 +545,77 @@ pub fn autostart_set(on: bool) -> Result<bool, String> {
 #[tauri::command]
 pub fn launched_at_login(login: State<crate::autostart::LoginLaunch>) -> bool {
     login.0
+}
+
+// ---- Check for updates (only when the user clicks) ----
+
+/// Asks GitHub for the latest release.
+#[tauri::command]
+pub async fn update_check() -> Result<crate::updates::UpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        crate::updates::clean_old_downloads();
+        let release = crate::updates::fetch_latest()?;
+        let info = crate::updates::info(release.as_ref());
+        log::info!("updates: checked ({})", if info.newer { "newer version available" } else { "up to date" });
+        Ok::<_, anyhow::Error>(info)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
+}
+
+/// Downloads the installer of `version` (the one the user was offered), checks it, starts it, and
+/// quits so it can replace Utter. Asks GitHub again rather than trusting the page, and refuses if
+/// the latest release is no longer `version`.
+#[tauri::command]
+pub async fn update_install(app: AppHandle, version: String) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    if crate::updates::INSTALLING.swap(true, Ordering::SeqCst) {
+        return Err("An update is already downloading.".into());
+    }
+    let result = install_update(&app, version).await;
+    if result.is_err() {
+        crate::updates::INSTALLING.store(false, Ordering::SeqCst);
+    }
+    result
+}
+
+async fn install_update(app: &AppHandle, version: String) -> Result<(), String> {
+    let checked = tauri::async_runtime::spawn_blocking(move || {
+        let release = crate::updates::fetch_latest()?.ok_or_else(|| anyhow::anyhow!("no release is published yet"))?;
+        anyhow::ensure!(release.version == version, "a newer release came out since you checked; check again");
+        anyhow::ensure!(crate::updates::is_newer(&release.version, crate::updates::CURRENT), "Utter is already up to date");
+        let installer = release
+            .installer
+            .ok_or_else(|| anyhow::anyhow!("this release has no single Windows installer; download it from the release page"))?;
+        crate::updates::download(&installer)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)?;
+    // "/UPDATE": install over this version in place instead of uninstalling it first, which keeps
+    // Utter's settings in Windows (like a Task Manager "disabled") as they are. Started before
+    // anything is stopped, so if it can't start, Utter carries on as it was.
+    checked.launch(&["/UPDATE"]).map_err(|e| format!("couldn't start the installer: {e}"))?;
+    // The cleanup model's server runs from the install folder; stop it (and one still loading)
+    // while the installer waits for the user's first click.
+    if let Some(fm) = app.try_state::<Arc<crate::formatting::manager::FormattingManager>>() {
+        let fm = fm.inner().clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || fm.shutdown_and_wait(std::time::Duration::from_secs(30))).await;
+    }
+    log::info!("updates: installer started; quitting");
+    app.exit(0);
+    Ok(())
+}
+
+/// Opens a release page of Utter's repository in the default browser.
+#[tauri::command]
+pub fn update_open_notes(url: String) -> Result<(), String> {
+    if !crate::updates::is_release_page(&url) {
+        return Err("not a release page".into());
+    }
+    // Windows' own explorer.exe by full path, never a file of that name next to Utter.
+    let windows = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
+    std::process::Command::new(windows.join("explorer.exe")).arg(&url).spawn().map_err(|e| e.to_string())?;
+    Ok(())
 }
