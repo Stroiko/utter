@@ -4,12 +4,15 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-pub const MODEL_FILE: &str = "utter-cleanup-q4_k_m.gguf";
-/// Cleanup model v1 (training round 4).
-pub const MODEL_SHA256: &str = "4dc8cce87d6fc71d9c12f5e25f34be5555852d755483f4abf96071aa5fdfc7c4";
+/// The version is in the name: v1 and v2 can be the same size (same architecture and
+/// compression), and the startup check only compares sizes, so a new name is how a new model
+/// is told apart from an old one.
+pub const MODEL_FILE: &str = "utter-cleanup-v2-q4_k_m.gguf";
+/// Cleanup model v2 (2026-12-09): formats messy speech-recognition punctuation; see training/.
+pub const MODEL_SHA256: &str = "0d6c9e0b22b1d1f619b915d80d13bcd249549257526e39f93374c865d1fd3f90";
 pub const MODEL_BYTES: u64 = 396_704_608;
 /// The GitHub Release asset. A placeholder until the repo exists (Kevin, 2026-12-08); then:
-/// `https://github.com/<owner>/<repo>/releases/download/cleanup-model-v1/utter-cleanup-q4_k_m.gguf`.
+/// `https://github.com/<owner>/<repo>/releases/download/cleanup-model-v2/utter-cleanup-v2-q4_k_m.gguf`.
 pub const RELEASE_URL: Option<&str> = None;
 
 /// `UTTER_CLEANUP_MODEL` (a local file, for development before the release is public), else
@@ -111,7 +114,20 @@ pub fn download(url: &str, progress: &mut dyn FnMut(u64, u64), cancel: &AtomicBo
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
-    finish_download(&part, &dest, MODEL_BYTES, MODEL_SHA256)
+    finish_download(&part, &dest, MODEL_BYTES, MODEL_SHA256)?;
+    remove_stale_models(dir);
+    Ok(())
+}
+
+/// Deletes cleanup models other than the current one from `dir` (older versions after an update).
+pub fn remove_stale_models(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("utter-cleanup-") && name.ends_with(".gguf") && name != MODEL_FILE {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Deletes the downloaded model (a development override is left alone).
@@ -167,6 +183,25 @@ mod tests {
         let dest = part.with_extension("gguf");
         finish_download(&part, &dest, 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad").unwrap();
         assert!(dest.exists() && !part.exists());
+    }
+
+    #[test]
+    fn removing_stale_models_keeps_only_the_current_one() {
+        let dir = std::env::temp_dir().join(format!("utter-stale-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["utter-cleanup-q4_k_m.gguf", "utter-cleanup-v0-q4_k_m.gguf", MODEL_FILE, "notes.txt"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        remove_stale_models(&dir);
+        assert!(dir.join(MODEL_FILE).exists(), "the current model stays");
+        assert!(dir.join("notes.txt").exists(), "unrelated files stay");
+        assert!(!dir.join("utter-cleanup-q4_k_m.gguf").exists(), "the unversioned v1 name goes");
+        assert!(!dir.join("utter-cleanup-v0-q4_k_m.gguf").exists(), "older versions go");
+    }
+
+    #[test]
+    fn the_file_name_carries_the_version() {
+        assert!(MODEL_FILE.starts_with("utter-cleanup-v") && MODEL_FILE.ends_with(".gguf"));
     }
 
     #[test]

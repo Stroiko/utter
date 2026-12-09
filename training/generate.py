@@ -115,6 +115,29 @@ SKILLS = {
         "one of these words or phrases WITHOUT correcting themselves: 'actually', 'no', 'I mean', "
         "'sorry', 'wait', 'or rather'. Correct punctuation, no quotes."
     ),
+    # v2: the introducing phrases v1 under-quoted after (Rule A still applies).
+    "mention_v2": (
+        "Write {n} different complete sentences someone might dictate about {topic}. Each sentence "
+        "starts with a capital letter, ends with a full stop or question mark, and has at least six "
+        "words. Each one tells someone to mark, change, set, search for, type or run something, and "
+        "the exact text involved (a status, a value, a search term, a command, a label) is a word or "
+        "short phrase talked about AS WORDS, in straight double quotes. Only that text is quoted, "
+        "never the verb. Examples of the style (do not copy them): Mark the ticket as \"won't fix\" "
+        "and close it. / Can you change the status to \"in review\" before lunch? / Search for "
+        "\"late fee\" in the lease. / The command is \"npm run build\", then refresh the page. / Set the "
+        "thermostat mode to \"eco\" when we leave. Spread the sentences evenly over marking as, "
+        "changing to, setting to, searching for, the command is, and running a command. Do NOT quote "
+        "names of buttons, keys, menus, fields, files, apps or products."
+    ),
+    # v2 hard negatives: ordinary inline lists of things, which stay as they are (no quotes, no layout).
+    "inline_lists": (
+        "Write {n} different complete sentences someone might dictate about {topic}. Each sentence "
+        "starts with a capital letter, ends with a full stop or question mark, and lists two to five "
+        "ordinary things inline with commas and 'and' or 'or' (things to buy, bring, fix, book or do). "
+        "Examples of the style (do not copy them): We need eggs, milk, and bread for the weekend. / "
+        "Can you bring chairs, plates, or napkins tomorrow? / I still have to call the bank, renew my "
+        "passport and pick up the dry cleaning. No quotes, no numbering."
+    ),
     # Lists: a lead-in and items, as JSON.
     "list": (
         "Write {n} different short lists someone might dictate about {topic}. Output each as one JSON "
@@ -129,7 +152,7 @@ FORMAT_RULES = (
     "\nOutput one per line, with no numbering, bullets or commentary. Do not put the whole line in "
     "quotation marks. Use only straight double quotes (\") where quotes are asked for, never single quotes."
 )
-ROUNDS = {"mention": 4, "names": 2, "list_options": 3, "list_toldme": 2, "ordinal_words": 1, "list_articles": 2, "speech": 3, "reported": 1, "plain": 5, "slot": 3, "cue_words": 1, "list": 2}
+ROUNDS = {"mention_v2": 3, "inline_lists": 2, "mention": 4, "names": 2, "list_options": 3, "list_toldme": 2, "ordinal_words": 1, "list_articles": 2, "speech": 3, "reported": 1, "plain": 5, "slot": 3, "cue_words": 1, "list": 2}
 
 
 def ask(prompt: str) -> str:
