@@ -13,7 +13,6 @@ const THEME: &str = "theme";
 const SHORTCUTS: &str = "shortcuts";
 const SMART_FORMATTING: &str = "smart_formatting";
 const STYLES: &str = "styles";
-const AUTOSTART_DEFAULT_APPLIED: &str = "autostart_default_applied";
 
 impl Store {
     fn setting(&self, key: &str) -> anyhow::Result<Option<String>> {
@@ -77,16 +76,6 @@ impl Store {
 
     pub fn set_show_indicator(&self, on: bool) -> anyhow::Result<()> {
         self.set_setting(SHOW_INDICATOR, if on { "1" } else { "0" })
-    }
-
-    /// Has Start with Windows been turned on by default yet? It's done once, so the user's later
-    /// choice stands.
-    pub fn autostart_default_applied(&self) -> anyhow::Result<bool> {
-        Ok(self.setting(AUTOSTART_DEFAULT_APPLIED)?.as_deref() == Some("1"))
-    }
-
-    pub fn set_autostart_default_applied(&self) -> anyhow::Result<()> {
-        self.set_setting(AUTOSTART_DEFAULT_APPLIED, "1")
     }
 
     /// Run dictations through the cleanup model? Off unless the user turned it on.

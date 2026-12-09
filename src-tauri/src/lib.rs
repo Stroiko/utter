@@ -64,8 +64,8 @@ pub fn run() {
             let at_login = autostart::launched_at_login(std::env::args());
             app.manage(autostart::LoginLaunch(at_login));
             // Start with Windows is on by default. A failure only costs the default; Settings can still turn it on.
-            if let Err(e) = autostart::RunKey::for_this_exe().and_then(|key| autostart::apply_default(&store, &key, cfg!(not(debug_assertions)))) {
-                log::warn!("autostart: couldn't turn on by default: {e:#}");
+            if let Err(e) = autostart::on_start(&autostart::RunKey, cfg!(not(debug_assertions))) {
+                log::warn!("autostart: couldn't update the sign-in entry: {e:#}");
             }
             // The main window starts hidden so neither its Windows border nor the wrong theme
             // colour ever paints. The page shows it once the theme's colours are applied; this
