@@ -317,3 +317,93 @@ pub fn copy_card_close(app: AppHandle, cards: State<crate::copy_card::CopyCards>
         crate::copy_card::hide(&app);
     }
 }
+
+// ---- Shortcuts ----
+
+#[derive(Serialize)]
+pub struct ShortcutInfo {
+    pub id: crate::hotkey::ShortcutId,
+    pub name: &'static str,
+    /// Key names, e.g. ["Ctrl", "Win"].
+    pub keys: Vec<String>,
+    pub is_default: bool,
+}
+
+fn shortcut_infos(s: &crate::hotkey::Shortcuts) -> Vec<ShortcutInfo> {
+    use crate::hotkey::{shortcut::name, ShortcutId::*, Shortcuts};
+    let defaults = Shortcuts::default();
+    [PushToTalk, HandsFree, PasteLast]
+        .into_iter()
+        .map(|id| ShortcutInfo { id, name: name(id), keys: s.get(id).labels(), is_default: s.get(id) == defaults.get(id) })
+        .collect()
+}
+
+#[tauri::command]
+pub fn shortcuts_get(db: Db) -> Vec<ShortcutInfo> {
+    shortcut_infos(&db.shortcuts())
+}
+
+#[derive(Serialize)]
+pub struct CaptureResult {
+    /// "saved", "refused" (see `message`) or "cancelled".
+    pub status: &'static str,
+    pub message: Option<String>,
+    /// The keys that were pressed (also for a refused shortcut, to show what was tried).
+    pub keys: Vec<String>,
+    pub shortcuts: Vec<ShortcutInfo>,
+}
+
+/// How long the dialog waits for keys before giving up (all keys are hidden from Windows meanwhile).
+const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Records a new shortcut for `id`: every key pressed is hidden from Windows and reported as
+/// `utter://shortcut-keys` events until all keys are let go. Then it's checked and saved.
+#[tauri::command(async)]
+pub fn shortcut_capture(app: AppHandle, db: Db, id: crate::hotkey::ShortcutId) -> Result<CaptureResult, String> {
+    use crate::hotkey::ChordOutput;
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::hotkey::start_capture(tx).map_err(err)?;
+    let deadline = std::time::Instant::now() + CAPTURE_TIMEOUT;
+    let done = loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(ChordOutput::CaptureUpdate(c)) => {
+                let _ = app.emit("utter://shortcut-keys", c.labels());
+            }
+            Ok(ChordOutput::CaptureDone(c)) => break Some(c),
+            Ok(_) | Err(_) => break None,
+        }
+    };
+    crate::hotkey::cancel_capture();
+    let mut shortcuts = db.shortcuts();
+    let Some(combo) = done else {
+        return Ok(CaptureResult { status: "cancelled", message: None, keys: vec![], shortcuts: shortcut_infos(&shortcuts) });
+    };
+    if let Err(message) = shortcuts.set(id, combo) {
+        return Ok(CaptureResult { status: "refused", message: Some(message), keys: combo.labels(), shortcuts: shortcut_infos(&shortcuts) });
+    }
+    db.set_shortcuts(&shortcuts).map_err(err)?;
+    crate::hotkey::set_shortcuts(shortcuts);
+    log::info!("shortcuts: {:?} set to {}", id, combo.labels().join("+"));
+    Ok(CaptureResult { status: "saved", message: None, keys: combo.labels(), shortcuts: shortcut_infos(&shortcuts) })
+}
+
+/// Stops recording a shortcut (the dialog was closed); the waiting `shortcut_capture` returns "cancelled".
+#[tauri::command]
+pub fn shortcut_capture_cancel() {
+    crate::hotkey::cancel_capture();
+}
+
+#[tauri::command]
+pub fn shortcut_reset(db: Db, id: crate::hotkey::ShortcutId) -> Result<Vec<ShortcutInfo>, String> {
+    let mut shortcuts = db.shortcuts();
+    let default = crate::hotkey::Shortcuts::default().get(id);
+    if let Err(e) = shortcuts.set(id, default) {
+        // The default clashes with another changed shortcut: reset all of them.
+        log::info!("shortcuts: resetting all ({e})");
+        shortcuts = crate::hotkey::Shortcuts::default();
+    }
+    db.set_shortcuts(&shortcuts).map_err(err)?;
+    crate::hotkey::set_shortcuts(shortcuts);
+    Ok(shortcut_infos(&shortcuts))
+}

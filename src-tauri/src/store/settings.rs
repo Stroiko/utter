@@ -10,6 +10,7 @@ const MIC_DEVICE: &str = "mic_device";
 const MIC_DEVICE_NAME: &str = "mic_device_name";
 const SHOW_INDICATOR: &str = "show_indicator";
 const THEME: &str = "theme";
+const SHORTCUTS: &str = "shortcuts";
 const SMART_FORMATTING: &str = "smart_formatting";
 const STYLES: &str = "styles";
 
@@ -98,6 +99,20 @@ impl Store {
 
     pub fn set_theme(&self, theme: &crate::theme::Theme) -> anyhow::Result<()> {
         self.set_setting(THEME, &serde_json::to_string(theme)?)
+    }
+
+    /// The user's shortcuts. The defaults if none were changed or what's stored can't be read.
+    pub fn shortcuts(&self) -> crate::hotkey::Shortcuts {
+        self.setting(SHORTCUTS)
+            .ok()
+            .flatten()
+            .and_then(|json| serde_json::from_str::<crate::hotkey::Shortcuts>(&json).ok())
+            .map(crate::hotkey::Shortcuts::sanitized)
+            .unwrap_or_default()
+    }
+
+    pub fn set_shortcuts(&self, shortcuts: &crate::hotkey::Shortcuts) -> anyhow::Result<()> {
+        self.set_setting(SHORTCUTS, &serde_json::to_string(shortcuts)?)
     }
 
     /// The tone for each kind of app. Formal everywhere if none was chosen or what's stored can't be read.
@@ -204,6 +219,19 @@ mod tests {
         s.set_setting("styles", r#"{"personal":"casual","work":"very_casual","email":"formal","other":"formal"}"#).unwrap();
         assert_eq!(s.styles().work, Tone::Formal, "very casual is personal-only");
         assert_eq!(s.styles().personal, Tone::Casual);
+    }
+
+    #[test]
+    fn shortcuts_default_and_roundtrip_and_bad_values_reset() {
+        use crate::hotkey::{Combo, ShortcutId, Shortcuts};
+        let s = Store::open_in_memory().unwrap();
+        assert_eq!(s.shortcuts(), Shortcuts::default());
+        let mut changed = Shortcuts::default();
+        changed.set(ShortcutId::PushToTalk, Combo { key: Some(0x77), ..Default::default() }).unwrap();
+        s.set_shortcuts(&changed).unwrap();
+        assert_eq!(s.shortcuts(), changed);
+        s.set_setting("shortcuts", "{not json").unwrap();
+        assert_eq!(s.shortcuts(), Shortcuts::default());
     }
 
     #[test]

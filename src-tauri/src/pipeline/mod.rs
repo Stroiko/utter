@@ -240,6 +240,14 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
         })
     }
 
+    /// Pastes `text` again (Paste last transcript). Refused while a dictation is in progress.
+    pub fn paste_text(&mut self, text: &str, target: &Target) -> anyhow::Result<PasteOutcome> {
+        if !matches!(self.state, State::Idle) {
+            anyhow::bail!("Finish dictating first");
+        }
+        self.paster.paste(text, target)
+    }
+
     /// Re-transcribes saved audio (Retry) with the given dictionary, without pasting. Refused while
     /// a dictation is in progress so the hotkey is never kept waiting on the model.
     pub fn retranscribe(&mut self, samples: &[f32], vocabulary: &[String]) -> anyhow::Result<String> {
@@ -537,6 +545,15 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), vec![vec!["Medusa".to_string()]]);
         assert!(log.lock().unwrap().is_empty(), "no recording, no paste");
         assert!(matches!(d.state(), State::Idle));
+    }
+
+    #[test]
+    fn paste_text_pastes_when_idle_and_refuses_while_recording() {
+        let (mut d, log) = dictation("Hello world.");
+        assert_eq!(d.paste_text("Last one.", &tgt("notepad.exe")).unwrap(), PasteOutcome::Pasted);
+        assert_eq!(log.lock().unwrap().last().unwrap(), "paste(Last one., Some(\"notepad.exe\"))");
+        d.on_ptt_down(tgt("notepad.exe"));
+        assert!(d.paste_text("Last one.", &tgt("notepad.exe")).is_err());
     }
 
     #[test]
