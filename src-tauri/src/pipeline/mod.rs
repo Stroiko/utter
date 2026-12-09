@@ -92,6 +92,8 @@ pub type SnippetSource = Box<dyn FnMut() -> Vec<Snippet> + Send>;
 /// Applies the user's Style for the app the text is going into. Called once per dictation, after
 /// smart formatting and before the paste.
 pub type Styler = Box<dyn FnMut(&str, &Target) -> String + Send>;
+/// Tidies the raw transcript (filler removal) before anything else sees it.
+pub type Cleaner = Box<dyn FnMut(&str) -> String + Send>;
 
 pub struct Dictation<R: Recorder, T: Transcriber, P: Paster> {
     recorder: R,
@@ -105,11 +107,12 @@ pub struct Dictation<R: Recorder, T: Transcriber, P: Paster> {
     snippets: Option<SnippetSource>,
     formatter: Option<Box<dyn Formatter>>,
     styler: Option<Styler>,
+    cleaner: Option<Cleaner>,
 }
 
 impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
     pub fn new(recorder: R, transcriber: T, paster: P, min_press: Duration) -> Self {
-        Self { recorder, transcriber, paster, min_press, max_recording: MAX_RECORDING, state: State::Idle, listener: None, vocabulary: None, snippets: None, formatter: None, styler: None }
+        Self { recorder, transcriber, paster, min_press, max_recording: MAX_RECORDING, state: State::Idle, listener: None, vocabulary: None, snippets: None, formatter: None, styler: None, cleaner: None }
     }
 
     pub fn set_max_recording(&mut self, max: Duration) {
@@ -133,6 +136,10 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
 
     pub fn set_snippet_source(&mut self, source: SnippetSource) {
         self.snippets = Some(source);
+    }
+
+    pub fn set_cleaner(&mut self, cleaner: Cleaner) {
+        self.cleaner = Some(cleaner);
     }
 
     pub fn set_formatter(&mut self, formatter: Box<dyn Formatter>) {
@@ -225,14 +232,18 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
         let text = self.transcriber.transcribe(&samples, &vocabulary).map_err(|e| log::error!("transcribe: {e:#}")).ok()?;
         let asr_ms = asr_start.elapsed().as_millis() as u64;
         let text = text.trim().to_string();
+        // Terminals are left alone (no filler removal, no Style): a command must reach the shell
+        // exactly as said ("cd er").
+        let terminal = target.process_name.as_deref().is_some_and(crate::paste::is_terminal);
+        let text = match self.cleaner.as_mut() {
+            Some(clean) if !terminal => clean(&text),
+            _ => text,
+        };
         if text.is_empty() {
             log::info!("empty transcript ({audio_ms} ms of audio); nothing pasted");
             return None;
         }
         let (text, formatted) = self.format(text, target);
-        // Style runs on what was said. Terminals are left alone: a command must reach the shell
-        // exactly as said.
-        let terminal = target.process_name.as_deref().is_some_and(crate::paste::is_terminal);
         let text = match self.styler.as_mut() {
             Some(style) if !terminal => style(&text, target),
             _ => text,
@@ -382,6 +393,35 @@ mod tests {
 
     fn pasted(log: &Log) -> Vec<String> {
         log.lock().unwrap().iter().filter(|e| e.starts_with("paste(")).cloned().collect()
+    }
+
+    #[test]
+    fn the_cleaner_runs_before_the_paste() {
+        let (mut d, log) = dictation("Um, the report is done.");
+        d.set_cleaner(Box::new(crate::fillers::remove));
+        hold(&mut d, Some("notepad.exe"), 80).unwrap();
+        assert_eq!(pasted(&log), vec!["paste(The report is done., Some(\"notepad.exe\"))"]);
+    }
+
+    #[test]
+    fn terminals_get_the_transcript_without_cleaning() {
+        // "cd er" is a command; removing "er" would change what runs.
+        let (mut d, log) = dictation("cd er");
+        d.set_cleaner(Box::new(crate::fillers::remove));
+        hold(&mut d, Some("WindowsTerminal.exe"), 80).unwrap();
+        assert_eq!(pasted(&log), vec!["paste(cd er, Some(\"WindowsTerminal.exe\"))"]);
+        let (mut d, log) = dictation("cd er");
+        d.set_cleaner(Box::new(crate::fillers::remove));
+        hold(&mut d, Some("mintty.exe"), 80).unwrap();
+        assert_eq!(pasted(&log), vec!["paste(cd er, Some(\"mintty.exe\"))"], "Git Bash");
+    }
+
+    #[test]
+    fn a_dictation_that_was_only_fillers_pastes_nothing() {
+        let (mut d, log) = dictation("Um.");
+        d.set_cleaner(Box::new(crate::fillers::remove));
+        assert!(hold(&mut d, Some("notepad.exe"), 80).is_none());
+        assert!(pasted(&log).is_empty());
     }
 
     #[test]

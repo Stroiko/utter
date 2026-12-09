@@ -120,6 +120,7 @@ pub struct Settings {
     /// The picked mic's name, shown while it's unplugged.
     pub mic_device_name: Option<String>,
     pub show_indicator: bool,
+    pub remove_fillers: bool,
 }
 
 #[tauri::command]
@@ -130,6 +131,7 @@ pub fn settings_get(db: Db) -> Result<Settings, String> {
         mic_device: db.mic_device().map_err(err)?,
         mic_device_name: db.mic_device_name().map_err(err)?,
         show_indicator: db.show_indicator().map_err(err)?,
+        remove_fillers: db.remove_fillers().map_err(err)?,
     })
 }
 
@@ -146,6 +148,14 @@ pub fn settings_set_mic(db: Db, id: Option<String>, name: Option<String>) -> Res
 #[tauri::command]
 pub fn settings_set_show_indicator(db: Db, on: bool) -> Result<Settings, String> {
     db.set_show_indicator(on).map_err(err)?;
+    settings_get(db)
+}
+
+/// Applies from the next dictation.
+#[tauri::command]
+pub fn settings_set_remove_fillers(db: Db, on: bool) -> Result<Settings, String> {
+    db.set_remove_fillers(on).map_err(err)?;
+    log::info!("settings: remove filler words {}", if on { "on" } else { "off" });
     settings_get(db)
 }
 

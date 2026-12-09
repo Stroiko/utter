@@ -7,6 +7,7 @@ pub mod corrections;
 pub mod engine;
 pub mod errors;
 pub mod eval;
+pub mod fillers;
 pub mod foreground;
 pub mod formatting;
 pub mod history;
@@ -154,6 +155,7 @@ pub fn run() {
             commands::autostart_get,
             commands::autostart_set,
             commands::launched_at_login,
+            commands::settings_set_remove_fillers,
             commands::mic_list,
             commands::theme_get,
             commands::theme_set,
@@ -241,6 +243,10 @@ fn dictation_loop(
     dictation.set_vocabulary_source(Box::new(move || dictionary_words(&vocab_store)));
     let snippet_store = store.clone();
     dictation.set_snippet_source(Box::new(move || saved_snippets(&snippet_store)));
+    let filler_store = store.clone();
+    dictation.set_cleaner(Box::new(move |text| {
+        if filler_store.remove_fillers().unwrap_or(true) { fillers::remove(text) } else { text.to_string() }
+    }));
     dictation.set_formatter(formatter);
     let style_store = store.clone();
     dictation.set_styler(Box::new(move |text, target| styled(&style_store, text, target)));

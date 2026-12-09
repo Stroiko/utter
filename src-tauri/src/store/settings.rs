@@ -9,6 +9,7 @@ const LEARN_CORRECTIONS: &str = "learn_corrections";
 const MIC_DEVICE: &str = "mic_device";
 const MIC_DEVICE_NAME: &str = "mic_device_name";
 const SHOW_INDICATOR: &str = "show_indicator";
+const REMOVE_FILLERS: &str = "remove_fillers";
 const THEME: &str = "theme";
 const SHORTCUTS: &str = "shortcuts";
 const SMART_FORMATTING: &str = "smart_formatting";
@@ -67,6 +68,15 @@ impl Store {
                 Ok(())
             }
         }
+    }
+
+    /// Remove filler sounds ("um", "uh") from dictations? On unless the user turned it off.
+    pub fn remove_fillers(&self) -> anyhow::Result<bool> {
+        Ok(self.setting(REMOVE_FILLERS)?.as_deref() != Some("0"))
+    }
+
+    pub fn set_remove_fillers(&self, on: bool) -> anyhow::Result<()> {
+        self.set_setting(REMOVE_FILLERS, if on { "1" } else { "0" })
     }
 
     /// Show the small "listening" pill while dictating? On unless the user turned it off.
@@ -167,6 +177,16 @@ mod tests {
         assert!(s.smart_formatting().unwrap());
         s.set_smart_formatting(false).unwrap();
         assert!(!s.smart_formatting().unwrap());
+    }
+
+    #[test]
+    fn remove_fillers_defaults_on_and_roundtrips() {
+        let s = Store::open_in_memory().unwrap();
+        assert!(s.remove_fillers().unwrap());
+        s.set_remove_fillers(false).unwrap();
+        assert!(!s.remove_fillers().unwrap());
+        s.set_remove_fillers(true).unwrap();
+        assert!(s.remove_fillers().unwrap());
     }
 
     #[test]
