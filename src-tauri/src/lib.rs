@@ -43,6 +43,10 @@ pub fn run() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,transcribe_cpp=error")).init();
 
     tauri::Builder::default()
+        // Utter uses no raw device events. Left on (tao's default), Windows stops calling Utter's
+        // own keyboard hook while an Utter window has focus, so no shortcut works there and the
+        // Shortcuts dialog never hears the keys it's recording.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         .setup(|app| {
             let handle = app.handle().clone();
             app.manage(AppErrors::default());

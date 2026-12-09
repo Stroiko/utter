@@ -189,8 +189,17 @@ impl ChordTracker {
     /// start the mic on the next tap of another, or block push to talk.
     pub fn sync(&mut self, mods: Mods, is_down: impl Fn(u32) -> bool) -> Vec<ChordOutput> {
         let mut out = Vec::new();
-        self.mods = mods;
-        self.others.retain(|v| is_down(*v));
+        // Windows never marks a key the hook hid as down, so those keep what the hook saw; their
+        // key-ups still reach the hook.
+        let hid = |k: KeyId| self.swallowed.contains(&k);
+        self.mods = Mods {
+            ctrl: mods.ctrl || (self.mods.ctrl && hid(KeyId::Ctrl)),
+            win: mods.win || (self.mods.win && hid(KeyId::Win)),
+            alt: mods.alt || (self.mods.alt && hid(KeyId::Alt)),
+            shift: mods.shift || (self.mods.shift && hid(KeyId::Shift)),
+        };
+        let swallowed = &self.swallowed;
+        self.others.retain(|v| is_down(*v) || swallowed.contains(&KeyId::Other(*v)));
         if self.mode == Mode::Holding {
             let ptt = self.shortcuts.push_to_talk;
             let held = ptt.mods().ctrl <= mods.ctrl
@@ -558,5 +567,36 @@ mod tests {
         t.start_capture();
         outs(&mut t, &[Down(Ctrl)]);
         assert_eq!(t.feed(Down(Other(ESC))).outputs, vec![CaptureUpdate(Combo { key: Some(ESC), ..Combo::mods_only(true, false, false, false) })]);
+    }
+    /// What the hook passes to `sync`: Windows' key state, which never shows a key the hook hid.
+    fn windows_sees(mods: Mods, t: &mut ChordTracker, ev: KeyEvent) -> Reaction {
+        t.sync(mods, |_| false);
+        t.feed(ev)
+    }
+
+    #[test]
+    fn hidden_keys_still_count_as_held_while_recording() {
+        let mut t = t();
+        t.start_capture();
+        // Ctrl and Alt are hidden from Windows, so it reports neither as down.
+        windows_sees(no_mods(), &mut t, Down(Ctrl));
+        windows_sees(no_mods(), &mut t, Down(Alt));
+        let r = windows_sees(no_mods(), &mut t, Up(Alt));
+        assert_eq!(r.outputs, vec![], "Ctrl is still held: recording isn't finished");
+        let r = windows_sees(no_mods(), &mut t, Up(Ctrl));
+        assert_eq!(r.outputs, vec![CaptureDone(Combo::mods_only(true, false, true, false))]);
+    }
+
+    #[test]
+    fn holding_the_hidden_space_does_not_stop_hands_free() {
+        let mut t = t();
+        let held = Mods { ctrl: true, win: true, ..no_mods() };
+        windows_sees(no_mods(), &mut t, Down(Ctrl));
+        windows_sees(Mods { ctrl: true, ..no_mods() }, &mut t, Down(Win));
+        let r = windows_sees(held, &mut t, Down(Other(SPACE)));
+        assert_eq!(r, Reaction { outputs: vec![LockHandsFree], swallow: true });
+        // Auto-repeat of the held Space: Windows doesn't know it's down (it was hidden).
+        let r = windows_sees(held, &mut t, Down(Other(SPACE)));
+        assert_eq!(r, Reaction { outputs: vec![], swallow: true });
     }
 }
