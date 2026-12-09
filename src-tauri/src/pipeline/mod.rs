@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::asr::Transcriber;
 use crate::audio::Recorder;
-use crate::paste::{PasteOutcome, Paster, Target};
+use crate::paste::{PasteOutcome, Paster, Payload, Target};
 
 /// Presses shorter than this are treated as accidental and discarded.
 pub const MIN_PRESS: Duration = Duration::from_millis(500);
@@ -159,7 +159,7 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             log::info!("empty transcript ({audio_ms} ms of audio); nothing pasted");
             return None;
         }
-        let outcome = self.paster.paste(&text, target).map_err(|e| log::error!("paste: {e:#}")).ok()?;
+        let outcome = self.paster.paste(&Payload::plain(text.as_str()), target).map_err(|e| log::error!("paste: {e:#}")).ok()?;
         Some(DictationResult {
             text,
             audio_ms,
@@ -187,7 +187,7 @@ mod tests {
     use super::*;
     use crate::asr::Transcriber;
     use crate::audio::Recorder;
-    use crate::paste::{PasteOutcome, Paster, Target};
+    use crate::paste::{PasteOutcome, Paster, Payload, Target};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -218,8 +218,8 @@ mod tests {
 
     struct FakePaster(Log, PasteOutcome);
     impl Paster for FakePaster {
-        fn paste(&mut self, text: &str, target: &Target) -> anyhow::Result<PasteOutcome> {
-            self.0.lock().unwrap().push(format!("paste({text}, {:?})", target.process_name));
+        fn paste(&mut self, payload: &Payload, target: &Target) -> anyhow::Result<PasteOutcome> {
+            self.0.lock().unwrap().push(format!("paste({}, {:?})", payload.plain, target.process_name));
             Ok(self.1)
         }
     }
