@@ -115,7 +115,7 @@ Run it again without touching anything.
 
 ## How the scripted keys work
 
-`hold-hotkey.ps1 -Keys "Alt+Shift+Z"` presses any combination. It marks each key press as a test
+`hold-hotkey.ps1 -Keys "Alt+Shift+Z"` presses those keys (Ctrl, Win, Alt, Shift, Space, Esc, F1 to F24, letters and digits). It marks each key press as a test
 script's (a tag in the key event's extra info). An Utter started in test mode (`UTTER_TEST_AUDIO`
 set) reacts to tagged key presses only; a normal Utter ignores every scripted key press, tagged or
 not. With `-ProcessId`, the window to put in front is matched by process as well as title: Utter's

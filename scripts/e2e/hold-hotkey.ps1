@@ -14,7 +14,8 @@
 # this is how a script puts Utter's main window (the biggest one) in front.
 #
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File hold-hotkey.ps1 [-Keys Ctrl+Win] [-Milliseconds 900] [-ExpectTitle <text> [-ProcessId <pid>]]
-# Exit codes: 0 pressed and released; 2 a key name isn't known; 3 wrong foreground window;
+# Exit codes: 0 pressed and released; 2 a key name isn't known; 3 wrong foreground window (before
+# the first key, or another window came forward before the last key went down);
 # 4 Windows refused the input.
 
 param(
@@ -235,21 +236,47 @@ elseif ($ExpectTitle) {
     }
 }
 
+# The window the keys are meant for. It is checked again before every key goes down: Utter takes
+# the window in front when the last key lands as the place to paste, so a window that comes
+# forward between two keys must stop the press.
+$expected = if ($ExpectTitle) { [UtterE2eKeys]::GetForegroundWindow() } else { [IntPtr]::Zero }
 $ok = $true
+$moved = $false
 $down = @()
 try {
     foreach ($vk in $vks) {
+        if ($expected -ne [IntPtr]::Zero -and [UtterE2eKeys]::GetForegroundWindow() -ne $expected) {
+            $moved = $true
+            break
+        }
         $ok = [UtterE2eKeys]::Press($vk) -and $ok
         $down += $vk
         Start-Sleep -Milliseconds 40
     }
-    Start-Sleep -Milliseconds $Milliseconds
-    if ($needsMask) { $ok = [UtterE2eKeys]::Tap([UtterE2eKeys]::VK_MASK) -and $ok }
+    if (-not $moved) { Start-Sleep -Milliseconds $Milliseconds }
+    if ($needsMask -and $down.Count) { $ok = [UtterE2eKeys]::Tap([UtterE2eKeys]::VK_MASK) -and $ok }
 }
 finally {
     # Always release, even if something above failed, so no key is left held down.
     [array]::Reverse($down)
-    foreach ($vk in $down) { $ok = [UtterE2eKeys]::Release($vk) -and $ok }
+    foreach ($vk in $down) {
+        # Windows can refuse a key-up (an elevated window in front): try again rather than leave it held.
+        $released = $false
+        for ($try = 0; $try -lt 10 -and -not $released; $try++) {
+            if ($try) { Start-Sleep -Milliseconds 100 }
+            $released = [UtterE2eKeys]::Release($vk)
+        }
+        if (-not $released) {
+            [Console]::Error.WriteLine(("A key (code 0x{0:X2}) may still be held down: press and let go of it by hand." -f $vk))
+        }
+        $ok = $released -and $ok
+    }
+}
+
+if ($moved) {
+    $title = [UtterE2eKeys]::ForegroundTitle()
+    [Console]::Error.WriteLine("Stopped pressing: `"$title`" came to the front part-way through. The shortcut was not completed.")
+    exit 3
 }
 
 if (-not $ok) {

@@ -73,10 +73,13 @@ const shotsTaken = [];
 const results = [];
 /** The test instance this script started; the only process it ever stops. */
 let app = null;
+/** This run's temp folder (test profile, database, audio); deleted at the end, also on Ctrl+C. */
+let tmpDir = null;
 
 process.on("SIGINT", () => {
   console.log("\nInterrupted: stopping the test instance.");
   killAppSync();
+  if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   process.exit(130);
 });
 process.on("exit", killAppSync);
@@ -101,7 +104,7 @@ async function main() {
   }
   if (await cdpAnswers(port)) return fatal(`Something already answers on port ${port} (a browser or app with remote debugging on). Pick a free port with --port.`);
 
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "utter-e2e-"));
+  const tmp = (tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "utter-e2e-")));
   const dirs = { audio: path.join(tmp, "audio"), data: path.join(tmp, "data"), webview: path.join(tmp, "webview2") };
   for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true });
   const currentWav = path.join(tmp, "current.wav");
@@ -155,7 +158,12 @@ async function main() {
     await shot(page, "4-refused");
     check("the refused shortcut is unchanged", show((await shortcutKeys(page)).paste_last) === show(["Alt", "Shift", "Z"]));
     await record(ctx, "hands_free", "Esc");
-    check("Esc cancels a recording and keeps the dialog open", show((await shortcutKeys(page)).hands_free) === show(["Ctrl", "Win", "Space"]) && (await page.locator(".shortcuts-dialog").isVisible()));
+    const escProblem = await rowFor(page, "Hands-free").locator(".shortcut-problem").count();
+    check(
+      "Esc cancels a recording (no error shown) and keeps the dialog open",
+      show((await shortcutKeys(page)).hands_free) === show(["Ctrl", "Win", "Space"]) && escProblem === 0 && (await page.locator(".shortcuts-dialog").isVisible()),
+      escProblem ? "the dialog treated Esc as a shortcut and refused it" : "",
+    );
 
     section("Paste last transcript");
     const last = await dictate(ctx, "dictate a sentence to paste again", { keys: "Ctrl+Alt", clip: "none", expect: (r) => r.value.includes("weather") });

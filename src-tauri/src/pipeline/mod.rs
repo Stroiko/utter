@@ -37,6 +37,8 @@ impl State {
 pub struct DictationResult {
     /// What was pasted (the plain version).
     pub text: String,
+    /// Its formatted version, when a formatted snippet fired.
+    pub html: Option<String>,
     /// The transcript before expansion; `Some` only when a snippet fired.
     pub spoken: Option<String>,
     /// Length of the recorded audio.
@@ -105,14 +107,11 @@ pub struct Dictation<R: Recorder, T: Transcriber, P: Paster> {
     snippets: Option<SnippetSource>,
     formatter: Option<Box<dyn Formatter>>,
     styler: Option<Styler>,
-    /// The last dictation as it was pasted, so Paste last transcript can keep a snippet's
-    /// formatting. Only for this run of Utter: history keeps the plain text.
-    last_payload: Option<Payload>,
 }
 
 impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
     pub fn new(recorder: R, transcriber: T, paster: P, min_press: Duration) -> Self {
-        Self { recorder, transcriber, paster, min_press, max_recording: MAX_RECORDING, state: State::Idle, listener: None, vocabulary: None, snippets: None, formatter: None, styler: None, last_payload: None }
+        Self { recorder, transcriber, paster, min_press, max_recording: MAX_RECORDING, state: State::Idle, listener: None, vocabulary: None, snippets: None, formatter: None, styler: None }
     }
 
     pub fn set_max_recording(&mut self, max: Duration) {
@@ -246,10 +245,10 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             Some(e) => (Payload { plain: e.plain, html: e.html }, Some(text)),
             None => (Payload::plain(text), None),
         };
-        self.last_payload = Some(payload.clone());
         let outcome = self.paster.paste(&payload, target).map_err(|e| log::error!("paste: {e:#}")).ok()?;
         Some(DictationResult {
             text: payload.plain,
+            html: payload.html,
             spoken,
             audio_ms,
             asr_ms,
@@ -263,17 +262,12 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
         })
     }
 
-    /// Pastes `text` again (Paste last transcript), with its formatting if it's the last dictation
-    /// of this run, unchanged. Refused while a dictation is in progress.
-    pub fn paste_text(&mut self, text: &str, target: &Target) -> anyhow::Result<PasteOutcome> {
+    /// Pastes `payload` again (Paste last transcript). Refused while a dictation is in progress.
+    pub fn paste_again(&mut self, payload: &Payload, target: &Target) -> anyhow::Result<PasteOutcome> {
         if !matches!(self.state, State::Idle) {
             anyhow::bail!("Finish dictating first");
         }
-        let payload = match &self.last_payload {
-            Some(last) if last.plain == text => last.clone(),
-            _ => Payload::plain(text),
-        };
-        self.paster.paste(&payload, target)
+        self.paster.paste(payload, target)
     }
 
     /// Re-transcribes saved audio (Retry) with the given dictionary, without pasting. Refused while
@@ -283,6 +277,16 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             anyhow::bail!("Finish dictating first");
         }
         Ok(self.transcriber.transcribe(samples, vocabulary)?.trim().to_string())
+    }
+}
+
+/// What Paste last transcript pastes for history entry `id`, whose text is now `text`: the
+/// formatted version in `remembered` (the last formatted dictation of this run) only if it is that
+/// same entry with its text unchanged, else plain text.
+pub fn replay(remembered: Option<&(i64, Payload)>, id: i64, text: &str) -> Payload {
+    match remembered {
+        Some((rid, p)) if *rid == id && p.plain == text => p.clone(),
+        _ => Payload::plain(text),
     }
 }
 
@@ -501,22 +505,24 @@ mod tests {
     fn paste_last_keeps_a_snippets_formatting() {
         let (mut d, payloads) = dictation_with_payloads("Sign off.");
         d.set_snippet_source(Box::new(|| vec![snippet("sign off", BOLD_DOC)]));
-        hold(&mut d, None, 80).expect("a result");
-        d.paste_text("Kevin", &tgt("notepad.exe")).unwrap();
+        let r = hold(&mut d, None, 80).expect("a result");
+        assert!(r.html.is_some(), "the result carries the formatted version");
+        let remembered = (7, Payload { plain: r.text.clone(), html: r.html });
+        d.paste_again(&replay(Some(&remembered), 7, "Kevin"), &tgt("notepad.exe")).unwrap();
         let payloads = payloads.lock().unwrap();
         assert_eq!(payloads.len(), 2);
         assert_eq!(payloads[1], payloads[0], "the same formatted paste again");
-        assert!(payloads[1].html.is_some());
     }
 
     #[test]
-    fn paste_last_of_other_text_is_plain() {
-        // The user edited the entry in history, or it's from before Utter was restarted.
-        let (mut d, payloads) = dictation_with_payloads("Sign off.");
-        d.set_snippet_source(Box::new(|| vec![snippet("sign off", BOLD_DOC)]));
-        hold(&mut d, None, 80).expect("a result");
-        d.paste_text("Kevin F.", &tgt("notepad.exe")).unwrap();
-        assert_eq!(payloads.lock().unwrap()[1], Payload::plain("Kevin F."));
+    fn paste_last_is_plain_unless_it_is_the_same_entry_unchanged() {
+        let rich = (7, Payload { plain: "Kevin".into(), html: Some("<b>Kevin</b>".into()) });
+        // The user edited the entry in history.
+        assert_eq!(replay(Some(&rich), 7, "Kevin F."), Payload::plain("Kevin F."));
+        // That entry was deleted and an older one with the same words is now the last.
+        assert_eq!(replay(Some(&rich), 6, "Kevin"), Payload::plain("Kevin"));
+        // Nothing formatted was dictated since Utter started.
+        assert_eq!(replay(None, 7, "Kevin"), Payload::plain("Kevin"));
     }
 
     #[test]
@@ -676,10 +682,10 @@ mod tests {
     #[test]
     fn paste_text_pastes_when_idle_and_refuses_while_recording() {
         let (mut d, log) = dictation("Hello world.");
-        assert_eq!(d.paste_text("Last one.", &tgt("notepad.exe")).unwrap(), PasteOutcome::Pasted);
+        assert_eq!(d.paste_again(&Payload::plain("Last one."), &tgt("notepad.exe")).unwrap(), PasteOutcome::Pasted);
         assert_eq!(log.lock().unwrap().last().unwrap(), "paste(Last one., Some(\"notepad.exe\"))");
         d.on_ptt_down(tgt("notepad.exe"));
-        assert!(d.paste_text("Last one.", &tgt("notepad.exe")).is_err());
+        assert!(d.paste_again(&Payload::plain("Last one."), &tgt("notepad.exe")).is_err());
     }
 
     #[test]
