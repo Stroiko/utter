@@ -29,6 +29,7 @@ use audio::MicRecorder;
 use hotkey::{ChordOutput, HotkeyEvent};
 use paste::Target;
 use pipeline::{Dictation, DictationResult, MIN_PRESS};
+use snippets::Snippet;
 use corrections::{Declined, Suggestions, WatchRequest, Watcher, MAX_CHECK_SAMPLES};
 use engine::{Engine, Work};
 use errors::{AppErrors, ErrorKind};
@@ -85,6 +86,10 @@ pub fn run() {
             commands::dictionary_list,
             commands::dictionary_add,
             commands::dictionary_remove,
+            commands::snippets_list,
+            commands::snippets_add,
+            commands::snippets_update,
+            commands::snippets_remove,
             commands::app_errors,
             commands::history_list,
             commands::history_stats,
@@ -147,6 +152,8 @@ fn dictation_loop(app: AppHandle, store: Arc<Store>, watcher: Watcher, work_tx: 
     }));
     let vocab_store = store.clone();
     dictation.set_vocabulary_source(Box::new(move || dictionary_words(&vocab_store)));
+    let snippet_store = store.clone();
+    dictation.set_snippet_source(Box::new(move || saved_snippets(&snippet_store)));
 
     let (hotkey_tx, hotkey_rx) = mpsc::channel::<HotkeyEvent>();
     std::thread::Builder::new().name("utter-hotkey-forward".into()).spawn(move || {
@@ -235,9 +242,16 @@ fn dictionary_words(store: &Store) -> Vec<String> {
     }
 }
 
+fn saved_snippets(store: &Store) -> Vec<Snippet> {
+    store.snippets().unwrap_or_else(|e| {
+        log::error!("reading snippets failed ({e:#}); dictating without them");
+        Vec::new()
+    })
+}
+
 /// Adds a finished dictation to history (after the paste, so it never delays it) and tells the UI.
 fn record_history(app: &AppHandle, store: &Store, audio_dir: &Path, r: &DictationResult) -> Option<HistoryEntry> {
-    let finished = history::Finished { text: &r.text, app: r.app.as_deref(), audio_ms: r.audio_ms, asr_ms: r.asr_ms, pasted: r.pasted, spoken: None, samples: &r.samples };
+    let finished = history::Finished { text: &r.text, app: r.app.as_deref(), audio_ms: r.audio_ms, asr_ms: r.asr_ms, pasted: r.pasted, spoken: r.spoken.as_deref(), samples: &r.samples };
     match history::record(store, audio_dir, &finished, unix_now()) {
         Ok(entry) => {
             log::info!("history: recorded #{} ({} words, audio saved: {})", entry.id, entry.words, if entry.has_audio { "yes" } else { "no" });
@@ -256,7 +270,8 @@ fn record_history(app: &AppHandle, store: &Store, audio_dir: &Path, r: &Dictatio
 /// the clipboard) of dictations short enough to re-check quickly.
 fn watch_for_corrections(watcher: &Watcher, entry: Option<&HistoryEntry>, r: DictationResult) {
     let (Some(entry), Some(target_pid)) = (entry, foreground::process_id_of(r.window)) else { return };
-    if !r.pasted || r.samples.len() > MAX_CHECK_SAMPLES {
+    // A snippet fired: the pasted text is not what was said, so there is nothing to compare.
+    if r.spoken.is_some() || !r.pasted || r.samples.len() > MAX_CHECK_SAMPLES {
         return;
     }
     watcher.watch(WatchRequest { dictation_id: entry.id, pasted: r.text, target_pid, samples: Arc::new(r.samples) });

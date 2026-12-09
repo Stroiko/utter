@@ -11,6 +11,7 @@ use crate::corrections::{suggest, Suggestion, Suggestions};
 use crate::engine::Engine;
 use crate::errors::{AppError, AppErrors};
 use crate::history::{self, Stats};
+use crate::snippets::{Doc, NewSnippet, Snippet};
 use crate::store::{audio_dir, DictionaryWord, HistoryEntry, Store, WordSource};
 
 type Db<'a> = State<'a, Arc<Store>>;
@@ -248,4 +249,106 @@ pub fn theme_set(app: AppHandle, db: Db, theme: crate::theme::Theme) -> Result<T
     let _ = app.emit("utter://theme", &state.tokens);
     log::info!("settings: theme changed");
     Ok(state)
+}
+
+// ---- Snippets ----
+
+const PREVIEW_LEN: usize = 120;
+
+/// A snippet as the Snippets page shows it: the document plus a one-line preview.
+#[derive(Serialize)]
+pub struct SnippetView {
+    pub id: i64,
+    pub trigger: String,
+    pub doc: Doc,
+    pub preview: String,
+    pub formatted: bool,
+}
+
+fn snippet_view(s: Snippet) -> SnippetView {
+    let mut preview = String::new();
+    let mut in_break = false;
+    for c in s.doc.plain().chars() {
+        if c == '\n' || c == '\r' {
+            in_break = true;
+            continue;
+        }
+        if in_break {
+            preview.push(' ');
+            in_break = false;
+        }
+        preview.push(c);
+    }
+    if in_break {
+        preview.push(' ');
+    }
+    let preview = preview.chars().take(PREVIEW_LEN).collect();
+    SnippetView { id: s.id, trigger: s.trigger, formatted: s.doc.is_formatted(), doc: s.doc, preview }
+}
+
+fn parse_doc(doc: serde_json::Value) -> Result<Doc, String> {
+    serde_json::from_value::<Doc>(doc).map_err(|_| "This expansion has formatting Utter doesn't support.".to_string())
+}
+
+#[tauri::command]
+pub fn snippets_list(db: Db) -> Result<Vec<SnippetView>, String> {
+    Ok(db.snippets().map_err(err)?.into_iter().map(snippet_view).collect())
+}
+
+#[tauri::command]
+pub fn snippets_add(db: Db, trigger: String, doc: serde_json::Value) -> Result<Vec<SnippetView>, String> {
+    let new = NewSnippet::new(&trigger, parse_doc(doc)?).map_err(err)?;
+    db.add_snippet(&new).map_err(err)?;
+    let list = snippets_list(db)?;
+    log::info!("snippets: added ({} total)", list.len());
+    Ok(list)
+}
+
+#[tauri::command]
+pub fn snippets_update(db: Db, id: i64, trigger: String, doc: serde_json::Value) -> Result<Vec<SnippetView>, String> {
+    let new = NewSnippet::new(&trigger, parse_doc(doc)?).map_err(err)?;
+    db.update_snippet(id, &new).map_err(err)?;
+    log::info!("snippets: edited #{id}");
+    snippets_list(db)
+}
+
+#[tauri::command]
+pub fn snippets_remove(db: Db, id: i64) -> Result<Vec<SnippetView>, String> {
+    db.remove_snippet(id).map_err(err)?;
+    let list = snippets_list(db)?;
+    log::info!("snippets: removed ({} left)", list.len());
+    Ok(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snippets::{Doc, Snippet};
+
+    fn snippet(json: &str) -> Snippet {
+        Snippet { id: 7, trigger: "my email signature".to_string(), doc: serde_json::from_str::<Doc>(json).expect("valid doc") }
+    }
+
+    #[test]
+    fn view_previews_a_formatted_signature_on_one_line() {
+        let json = r#"{"type":"doc","content":[
+  {"type":"paragraph","content":[{"type":"text","text":"Best, "},{"type":"text","text":"Kevin","marks":[{"type":"bold"}]}]},
+  {"type":"bulletList","content":[
+    {"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"Builder"}]}]},
+    {"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"Utter","marks":[{"type":"link","attrs":{"href":"https://example.com","target":"_blank"}}]}]}]}]}]}"#;
+        let view = snippet_view(snippet(json));
+        assert_eq!(view.id, 7);
+        assert_eq!(view.trigger, "my email signature");
+        assert_eq!(view.preview, "Best, Kevin - Builder - Utter (https://example.com)");
+        assert!(view.formatted);
+    }
+
+    #[test]
+    fn view_cuts_a_long_preview_at_120_characters() {
+        let text = "é".repeat(300);
+        let json = format!(r#"{{"type":"doc","content":[{{"type":"paragraph","content":[{{"type":"text","text":"{text}"}}]}}]}}"#);
+        let view = snippet_view(snippet(&json));
+        assert_eq!(view.preview.chars().count(), 120);
+        assert!(!view.formatted);
+    }
 }
