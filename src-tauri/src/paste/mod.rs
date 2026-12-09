@@ -6,7 +6,7 @@
 
 mod combo;
 
-pub use combo::{combo_for, PasteCombo};
+pub use combo::{combo_for, is_terminal, PasteCombo};
 
 use std::time::{Duration, Instant};
 
