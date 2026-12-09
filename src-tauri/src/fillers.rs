@@ -34,33 +34,52 @@ fn is_hum(w: &str) -> bool {
     ms.len() < w.len() && !ms.is_empty() && ms.chars().all(|c| c == 'm')
 }
 
-/// Two words that together say yes: "uh huh", "mm hmm".
+/// Two words that together say yes: "uh huh", "mm hmm". Not "um hmm", which is two hesitations.
 fn affirmative_pair(a: &str, b: &str) -> bool {
-    matches!(a, "uh" | "um" | "mm" | "mhm") && (b == "huh" || b == "mhm" || is_hum(b))
+    (a == "uh" && b == "huh") || (a == "mm" && is_hum(b))
 }
 
 /// Should the word at `i` stay even though it sounds like a filler? Inside a quoted phrase, in a
-/// spoken "uh huh" / "mm hmm", or "hm" after a number (hectometres).
-fn kept_in_context(toks: &[Token], i: usize, in_quote: bool) -> bool {
+/// spoken "uh huh" / "mm hmm", or "hm" right after a number (hectometres).
+fn kept_in_context(toks: &[Token], i: usize, quoted: bool) -> bool {
     let core = |j: usize| toks[j].core.to_lowercase();
     let pair_after = i + 1 < toks.len() && toks[i].trail.is_empty() && affirmative_pair(&core(i), &core(i + 1));
     let pair_before = i > 0 && toks[i - 1].trail.is_empty() && affirmative_pair(&core(i - 1), &core(i));
-    let unit = i > 0 && is_hum(&core(i)) && toks[i - 1].core.chars().next().is_some_and(|c| c.is_ascii_digit()) && toks[i - 1].trail.is_empty();
-    in_quote || pair_after || pair_before || unit
+    let unit = i > 0 && core(i) == "hm" && toks[i - 1].core.ends_with(|c: char| c.is_ascii_digit()) && toks[i - 1].trail.is_empty();
+    quoted || pair_after || pair_before || unit
 }
 
-/// Follows double quotes across words, for "a phrase in quotes". `in_quote` is the state before
-/// `s`; returns the state after it.
-fn quote_state(mut in_quote: bool, s: &str) -> bool {
-    for c in s.chars() {
-        match c {
-            '"' => in_quote = !in_quote,
-            '\u{201c}' => in_quote = true,
-            '\u{201d}' => in_quote = false,
-            _ => {}
+/// Which words sit inside a quoted phrase: double quotes (straight or curly) or curly/straight
+/// single quotes. A single quote opens only at the start of a word and closes only an open one, so
+/// apostrophes ("kids’") don't count; a straight double quote right after a digit is an inch mark.
+/// A quote that never closes quotes nothing.
+fn quoted_words(toks: &[Token]) -> Vec<bool> {
+    let mut quoted = vec![false; toks.len()];
+    let (mut double, mut single): (Option<usize>, Option<usize>) = (None, None);
+    let mut close = |open: &mut Option<usize>, i: usize| {
+        if let Some(start) = open.take() {
+            quoted[start..=i].iter_mut().for_each(|q| *q = true);
+        }
+    };
+    for (i, t) in toks.iter().enumerate() {
+        for c in t.lead.chars() {
+            match c {
+                '"' | '\u{201c}' => double = Some(i),
+                '\'' | '\u{2018}' => single = Some(i),
+                _ => {}
+            }
+        }
+        let inch = t.core.ends_with(|c: char| c.is_ascii_digit());
+        for c in t.trail.chars() {
+            match c {
+                '"' if !inch => close(&mut double, i),
+                '\u{201d}' => close(&mut double, i),
+                '\'' | '\u{2019}' => close(&mut single, i),
+                _ => {}
+            }
         }
     }
-    in_quote
+    quoted
 }
 
 /// A word with the punctuation stuck to it: `"(` + `um` + `),`.
@@ -85,8 +104,9 @@ const ABBREVIATIONS: &[&str] = &["approx", "etc", "vs", "mr", "mrs", "ms", "dr",
 
 /// Does a new sentence start after `tok`? Not after "approx." or "etc.".
 fn sentence_ends_after(tok: &Token) -> bool {
-    // "U.S." and "e.g." have full stops inside, so they're abbreviations too.
-    let abbreviation = tok.trail == "." && (tok.core.contains('.') || ABBREVIATIONS.contains(&tok.core.to_lowercase().as_str()));
+    // "U.S." and "e.g." have full stops inside, so they're abbreviations too ("$2.50." isn't).
+    let dotted = tok.core.contains('.') && tok.core.chars().any(char::is_alphabetic);
+    let abbreviation = tok.trail == "." && (dotted || ABBREVIATIONS.contains(&tok.core.to_lowercase().as_str()));
     ends_sentence(&tok.trail) && !abbreviation
 }
 
@@ -97,15 +117,12 @@ pub fn remove(text: &str) -> String {
     let mut out: Vec<Token> = Vec::new();
     let mut capitalize_next = false;
     let mut carried_lead = String::new();
-    let mut in_quote = false;
+    let quoted = quoted_words(&toks);
     let mut removed = false;
     for i in 0..toks.len() {
-        in_quote = quote_state(in_quote, &toks[i].lead);
-        let quoted = in_quote;
-        in_quote = quote_state(in_quote, &toks[i].trail);
         let sentence_start = out.last().is_none_or(sentence_ends_after);
         let mut tok = Token { lead: toks[i].lead.clone(), core: toks[i].core.clone(), trail: toks[i].trail.clone() };
-        if !is_filler(&tok, sentence_start) || kept_in_context(&toks, i, quoted) {
+        if !is_filler(&tok, sentence_start) || kept_in_context(&toks, i, quoted[i]) {
             tok.lead = std::mem::take(&mut carried_lead) + &tok.lead;
             if std::mem::take(&mut capitalize_next) {
                 let mut chars = tok.core.chars();
@@ -117,17 +134,27 @@ pub fn remove(text: &str) -> String {
             continue;
         }
         removed = true;
-        // "(um)" goes with its brackets.
-        if let (Some(a), Some(b)) = (tok.lead.rfind(['(', '[']), tok.trail.find([')', ']'])) {
-            tok.lead.remove(a);
-            tok.trail.remove(b);
+        // "(um)" and "[(um)]" go with their brackets, innermost pair first.
+        loop {
+            let pair = (tok.lead.chars().last(), tok.trail.chars().next());
+            if !matches!(pair, (Some('('), Some(')')) | (Some('['), Some(']'))) {
+                break;
+            }
+            tok.lead.pop();
+            tok.trail.remove(0);
         }
         carried_lead.push_str(&tok.lead);
         if ends_sentence(&tok.trail) {
-            // "know, um." -> "know."; the full stop moves to the word before, unless it has one ("etc.").
-            if let Some(prev) = out.last_mut().filter(|p| !sentence_start && !ends_sentence(&p.trail)) {
-                let end: String = tok.trail.chars().filter(|c| matches!(c, '.' | '!' | '?' | '…')).collect();
-                prev.trail = prev.trail.trim_end_matches([',', ';', ':']).to_string() + &end;
+            // "know, um." -> "know."; the full stop moves to the word before. After an
+            // abbreviation's own full stop ("etc. um?"), only a ? or ! moves.
+            if let Some(prev) = out.last_mut().filter(|_| !sentence_start) {
+                let mut end: String = tok.trail.chars().filter(|c| matches!(c, '.' | '!' | '?' | '…')).collect();
+                if ends_sentence(&prev.trail) {
+                    end.retain(|c| matches!(c, '!' | '?'));
+                    prev.trail.push_str(&end);
+                } else {
+                    prev.trail = prev.trail.trim_end_matches([',', ';', ':']).to_string() + &end;
+                }
             }
             capitalize_next = false;
         } else {
@@ -146,8 +173,10 @@ pub fn remove(text: &str) -> String {
         return text.to_string();
     }
     let result = out.iter().map(|t| format!("{}{}{}", t.lead, t.core, t.trail)).collect::<Vec<_>>().join(" ");
-    // Only fillers and stray punctuation ("Um — uh."): nothing to paste.
-    if result.chars().any(char::is_alphanumeric) {
+    // Only fillers and stray punctuation ("Um — uh."): nothing to paste. Symbols ("+", an emoji)
+    // are content.
+    let punctuation = |c: char| c.is_whitespace() || ".,;:!?…—–-()[]\"'“”‘’«»¿¡".contains(c);
+    if !result.chars().all(punctuation) {
         result
     } else {
         String::new()
@@ -260,6 +289,46 @@ mod tests {
     #[test]
     fn removes_a_bracketed_filler_with_its_brackets() {
         assert_eq!(remove("Okay, (um) let's go."), "Okay, let's go.");
+    }
+
+    #[test]
+    fn single_quoted_phrases_keep_their_words_but_apostrophes_dont_count() {
+        let t = "She wrote \u{2018}the word um twice\u{2019} in her notes.";
+        assert_eq!(remove(t), t);
+        assert_eq!(remove("The kids\u{2019} coats are uh wet."), "The kids\u{2019} coats are wet.");
+    }
+
+    #[test]
+    fn a_quote_that_never_closes_quotes_nothing() {
+        assert_eq!(remove("Cut it to 8\" and um sand the edge."), "Cut it to 8\" and sand the edge.");
+    }
+
+    #[test]
+    fn ordinary_hesitations_go_even_next_to_hums_and_numbers() {
+        assert_eq!(remove("Um hmm, okay."), "Okay.");
+        assert_eq!(remove("The meeting is at 10 hmm, maybe 11."), "The meeting is at 10 maybe 11.");
+        assert_eq!(remove("It's 5 hm long."), "It's 5 hm long.", "hectometres");
+    }
+
+    #[test]
+    fn nested_brackets_around_a_filler_go_together() {
+        assert_eq!(remove("Okay, [(um)] let's go."), "Okay, let's go.");
+    }
+
+    #[test]
+    fn a_question_mark_after_an_abbreviation_survives() {
+        assert_eq!(remove("Did you pack snacks, water, etc. um?"), "Did you pack snacks, water, etc.?");
+    }
+
+    #[test]
+    fn a_decimal_can_end_a_sentence() {
+        assert_eq!(remove("I paid $2.50. Er, that seems low."), "I paid $2.50. That seems low.");
+    }
+
+    #[test]
+    fn symbols_are_content() {
+        assert_eq!(remove("Um, \u{1f44d}"), "\u{1f44d}");
+        assert_eq!(remove("Uh, +"), "+");
     }
 
     #[test]
