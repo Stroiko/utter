@@ -3,7 +3,7 @@
 //! so neither Settings nor a dictation ever waits on it.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -46,8 +46,8 @@ pub struct FormattingManager {
     /// Bumped on every start and stop, so a server that finishes loading after the user switched
     /// off (or on again) is discarded instead of running twice.
     generation: AtomicU64,
-    /// A server is being started on a background thread (it holds the process until it's ready).
-    starting: AtomicBool,
+    /// Servers being started on background threads (each holds its process until it's ready).
+    starting: AtomicUsize,
     notify: Notify,
 }
 
@@ -72,7 +72,7 @@ impl FormattingManager {
             state: Mutex::new(idle()),
             cancel: AtomicBool::new(false),
             generation: AtomicU64::new(0),
-            starting: AtomicBool::new(false),
+            starting: AtomicUsize::new(0),
             notify,
         })
     }
@@ -123,7 +123,7 @@ impl FormattingManager {
         let start_gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.set_state(ModelState::Starting);
         let me = self.clone();
-        self.starting.store(true, Ordering::SeqCst);
+        self.starting.fetch_add(1, Ordering::SeqCst);
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
             let result = CleanupServer::start(&me.exe, &model::model_path());
@@ -229,7 +229,7 @@ impl FormattingManager {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.shutdown();
         let deadline = std::time::Instant::now() + limit;
-        while self.starting.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+        while self.starting.load(Ordering::SeqCst) > 0 && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         // A server that finished loading just as we stopped waiting.
@@ -253,12 +253,12 @@ impl FormattingManager {
     }
 }
 
-/// Clears `starting` when the start thread is done with its process (stored or dropped).
-struct StartingDone<'a>(&'a AtomicBool);
+/// Counts a start thread out of `starting` when it's done with its process (stored or dropped).
+struct StartingDone<'a>(&'a AtomicUsize);
 
 impl Drop for StartingDone<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

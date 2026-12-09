@@ -35,7 +35,7 @@ export function Updates() {
     try {
       await updates.install(info.latest!); // Utter quits once the installer starts.
     } catch (e) {
-      setState({ kind: "checked", info });
+      setState({ kind: "idle" }); // the offer may be stale: let the user check again
       setError(String(e));
     }
   }

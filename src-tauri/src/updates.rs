@@ -10,6 +10,9 @@ use serde::Serialize;
 /// until then the button says there's nothing published yet.
 pub const RELEASE_REPO: Option<&str> = None;
 
+/// An update is downloading or starting. One at a time; Utter quits once it has started.
+pub static INSTALLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The version of this build, from Cargo.toml.
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
@@ -48,7 +51,8 @@ pub struct Installer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version {
     pub numbers: Vec<u64>,
-    pub pre: bool,
+    /// The pre-release part ("rc.1"), if any.
+    pub pre: Option<String>,
 }
 
 /// "v1.2.3", "1.2.3", "1.2.3-rc.1" or "1.2.3+build.5" (build metadata ignored). `None` for
@@ -57,8 +61,9 @@ pub fn parse_version(v: &str) -> Option<Version> {
     let v = v.trim().trim_start_matches(['v', 'V']);
     let v = v.split('+').next().unwrap_or(v);
     let (core, pre) = match v.split_once('-') {
-        Some((core, pre)) => (core, !pre.is_empty()),
-        None => (v, false),
+        Some((_, "")) => return None,
+        Some((core, pre)) => (core, Some(pre.to_string())),
+        None => (v, None),
     };
     let numbers: Option<Vec<u64>> = core.split('.').map(|p| p.parse().ok()).collect();
     numbers.filter(|p| !p.is_empty() && p.len() <= 4).map(|numbers| Version { numbers, pre })
@@ -73,7 +78,33 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     let n = a.numbers.len().max(b.numbers.len());
     a.numbers.resize(n, 0);
     b.numbers.resize(n, 0);
-    a.numbers > b.numbers || (a.numbers == b.numbers && b.pre && !a.pre)
+    if a.numbers != b.numbers {
+        return a.numbers > b.numbers;
+    }
+    match (&a.pre, &b.pre) {
+        (None, Some(_)) => true,
+        (Some(x), Some(y)) => pre_release_newer(x, y),
+        _ => false,
+    }
+}
+
+/// SemVer pre-release order: dot-separated parts compared in turn, numbers by value, numbers
+/// before words, and more parts newer when all shared ones are equal ("rc.2" > "rc.1" > "rc").
+fn pre_release_newer(a: &str, b: &str) -> bool {
+    use std::cmp::Ordering;
+    let (xs, ys): (Vec<&str>, Vec<&str>) = (a.split('.').collect(), b.split('.').collect());
+    for (x, y) in xs.iter().zip(&ys) {
+        let order = match (x.parse::<u64>(), y.parse::<u64>()) {
+            (Ok(m), Ok(n)) => m.cmp(&n),
+            (Ok(_), Err(_)) => Ordering::Less,
+            (Err(_), Ok(_)) => Ordering::Greater,
+            (Err(_), Err(_)) => x.cmp(y),
+        };
+        if order != Ordering::Equal {
+            return order == Ordering::Greater;
+        }
+    }
+    xs.len() > ys.len()
 }
 
 /// Reads GitHub's "latest release" JSON. The installer is the one asset whose name ends in
@@ -130,7 +161,10 @@ pub fn is_release_page(url: &str) -> bool {
     };
     let prefix = format!("https://github.com/{repo}/releases/tag/");
     url.strip_prefix(&prefix)
-        .is_some_and(|tag| !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+')))
+        .is_some_and(|tag| {
+            tag.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+        })
 }
 
 fn agent() -> ureq::Agent {
@@ -188,8 +222,45 @@ fn no_checksum() -> anyhow::Error {
 /// change, rename or delete it, so what runs is what was checked. Keep it until the installer has
 /// started.
 pub struct CheckedInstaller {
-    pub path: PathBuf,
-    _lock: std::fs::File,
+    path: PathBuf,
+    lock: std::fs::File,
+}
+
+impl CheckedInstaller {
+    /// Starts the installer. The path comes from the open handle (Windows' final path, with any
+    /// links or junctions already resolved), so it names the very file that was checked.
+    pub fn launch(self, args: &[&str]) -> anyhow::Result<()> {
+        let path = final_path(&self.lock).unwrap_or(self.path);
+        std::process::Command::new(path).args(args).spawn()?;
+        drop(self.lock);
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn final_path(file: &std::fs::File) -> Option<PathBuf> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED};
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: a valid, open file handle and a buffer of the stated length.
+    let n = unsafe { GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut buf, FILE_NAME_NORMALIZED) } as usize;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    let path = String::from_utf16(&buf[..n]).ok()?;
+    Some(PathBuf::from(plain_drive_path(&path)))
+}
+
+/// `\\?\C:\dir\file` -> `C:\dir\file`: the same file (links are already resolved), in the form
+/// installers expect. Other forms (`\\?\UNC\...`) are left as they are.
+fn plain_drive_path(path: &str) -> &str {
+    path.strip_prefix(r"\\?\").filter(|p| p.get(1..3) == Some(r":\")).unwrap_or(path)
+}
+
+#[cfg(not(windows))]
+fn final_path(_: &std::fs::File) -> Option<PathBuf> {
+    None
 }
 
 /// A new folder only this run created, under %LOCALAPPDATA%\Utter\updates.
@@ -239,7 +310,7 @@ pub fn download(installer: &Installer) -> anyhow::Result<CheckedInstaller> {
         drop(file);
         let mut lock = open_locked(&path)?;
         verify(&mut lock, installer)?;
-        Ok(CheckedInstaller { path: path.clone(), _lock: lock })
+        Ok(CheckedInstaller { path: path.clone(), lock })
     })();
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&dir);
@@ -249,6 +320,9 @@ pub fn download(installer: &Installer) -> anyhow::Result<CheckedInstaller> {
 
 /// Deletes installers left from earlier updates (each lives in its own folder).
 pub fn clean_old_downloads() {
+    if INSTALLING.load(std::sync::atomic::Ordering::SeqCst) {
+        return; // that download is in use
+    }
     if let Some(base) = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Utter").join("updates")) {
         let _ = std::fs::remove_dir_all(base);
     }
@@ -275,6 +349,11 @@ mod tests {
         assert!(is_newer("0.2.0", "0.2.0-rc.1"), "a release beats its own pre-release");
         assert!(!is_newer("0.2.0-rc.1", "0.2.0"));
         assert!(!is_newer("latest", "0.1.0"));
+        assert!(is_newer("0.2.0-rc.2", "0.2.0-rc.1"));
+        assert!(is_newer("0.2.0-rc.10", "0.2.0-rc.9"), "numbers by value");
+        assert!(is_newer("0.2.0-rc.1", "0.2.0-rc"), "more parts");
+        assert!(is_newer("0.2.0-beta", "0.2.0-alpha"));
+        assert!(!is_newer("0.2.0-rc.1", "0.2.0-rc.1"));
     }
 
     #[test]
@@ -350,9 +429,33 @@ mod tests {
     }
 
     #[test]
+    fn a_final_path_loses_its_verbatim_prefix_only_on_a_drive() {
+        assert_eq!(plain_drive_path(r"\\?\C:\Users\a\setup.exe"), r"C:\Users\a\setup.exe");
+        assert_eq!(plain_drive_path(r"\\?\UNC\server\share\setup.exe"), r"\\?\UNC\server\share\setup.exe");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_final_path_names_the_open_file() {
+        let dir = std::env::temp_dir().join(format!("utter-update-final-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("setup.exe");
+        std::fs::write(&path, b"x").unwrap();
+        let file = open_locked(&path).unwrap();
+        let found = final_path(&file).unwrap();
+        assert_eq!(std::fs::canonicalize(&found).unwrap(), std::fs::canonicalize(&path).unwrap());
+        assert!(!found.to_string_lossy().starts_with(r"\\?\"));
+        drop(file);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn only_this_repositorys_release_pages_open() {
         assert!(!is_release_page("https://github.com/someone/else/releases/tag/v1"));
         assert!(!is_release_page("https://github.com/x/y/releases/download/v1/a.exe"));
+        if let Some(repo) = RELEASE_REPO {
+            assert!(!is_release_page(&format!("https://github.com/{repo}/releases/tag/..")));
+        }
         if let Some(repo) = RELEASE_REPO {
             assert!(is_release_page(&format!("https://github.com/{repo}/releases/tag/v0.2.0")));
             assert!(!is_release_page(&format!("https://github.com/{repo}/releases/tag/v0.2.0\" & calc")));

@@ -564,21 +564,18 @@ pub async fn update_check() -> Result<crate::updates::UpdateInfo, String> {
     .map_err(err)
 }
 
-/// One update at a time.
-static INSTALLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// Downloads the installer of `version` (the one the user was offered), checks it, starts it, and
 /// quits so it can replace Utter. Asks GitHub again rather than trusting the page, and refuses if
 /// the latest release is no longer `version`.
 #[tauri::command]
 pub async fn update_install(app: AppHandle, version: String) -> Result<(), String> {
     use std::sync::atomic::Ordering;
-    if INSTALLING.swap(true, Ordering::SeqCst) {
+    if crate::updates::INSTALLING.swap(true, Ordering::SeqCst) {
         return Err("An update is already downloading.".into());
     }
     let result = install_update(&app, version).await;
     if result.is_err() {
-        INSTALLING.store(false, Ordering::SeqCst);
+        crate::updates::INSTALLING.store(false, Ordering::SeqCst);
     }
     result
 }
@@ -596,19 +593,16 @@ async fn install_update(app: &AppHandle, version: String) -> Result<(), String> 
     .await
     .map_err(|e| e.to_string())?
     .map_err(err)?;
-    // The cleanup model's server runs from the install folder; stop it (and one still loading) so
-    // the installer can replace it.
+    // "/UPDATE": install over this version in place instead of uninstalling it first, which keeps
+    // Utter's settings in Windows (like a Task Manager "disabled") as they are. Started before
+    // anything is stopped, so if it can't start, Utter carries on as it was.
+    checked.launch(&["/UPDATE"]).map_err(|e| format!("couldn't start the installer: {e}"))?;
+    // The cleanup model's server runs from the install folder; stop it (and one still loading)
+    // while the installer waits for the user's first click.
     if let Some(fm) = app.try_state::<Arc<crate::formatting::manager::FormattingManager>>() {
         let fm = fm.inner().clone();
         let _ = tauri::async_runtime::spawn_blocking(move || fm.shutdown_and_wait(std::time::Duration::from_secs(30))).await;
     }
-    // "/UPDATE": install over this version in place instead of uninstalling it first, which keeps
-    // Utter's settings in Windows (like a Task Manager "disabled") as they are.
-    std::process::Command::new(&checked.path)
-        .arg("/UPDATE")
-        .spawn()
-        .map_err(|e| format!("couldn't start the installer: {e}"))?;
-    drop(checked);
     log::info!("updates: installer started; quitting");
     app.exit(0);
     Ok(())
