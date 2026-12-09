@@ -169,7 +169,7 @@ def told_sentence(line: str):
     return f'{speaker[0].upper()}{speaker[1:]} {told}, "{words[0].upper()}{words[1:]}"'
 
 
-def slot_pair(t: str, rng: random.Random):
+def slot_pair(t: str, rng: random.Random, phrase_only: bool = False):
     m = re.search(r"\[([^\]]+)\]\{([^}]+)\}", t)
     if not m or t.count("[") != 1 or "{" in t[m.end():] or '"' in t:
         return None
@@ -177,7 +177,7 @@ def slot_pair(t: str, rng: random.Random):
     if old.lower() == new.lower():
         return None
     # Phrase cues ("make it", "scratch that") are rarer in the generic list; give them 40%.
-    cue = rng.choice(PHRASE_CUES) if rng.random() < 0.4 else rng.choice(CORRECTION_CUES)
+    cue = rng.choice(PHRASE_CUES) if phrase_only or rng.random() < 0.4 else rng.choice(CORRECTION_CUES)
     if cue in PHRASE_CUES:  # "noon, or actually make it one" / "noon, scratch that, one"
         inp = t[: m.start()] + f"{old}, {cue} {new}" + t[m.end():]
     elif rng.random() < 0.3:
@@ -228,6 +228,7 @@ def list_pairs(line: str, rng: random.Random):
 def main():
     rng = random.Random(7)
     noise_rng = random.Random(9)
+    phrase_rng = random.Random(10)
     rows = [json.loads(l) for l in (DATA / "raw.jsonl").open(encoding="utf-8")]
     # Round 3: quoting regenerated under Rule A, plus names that stay unquoted.
     if (DATA / "raw_r3.jsonl").exists():
@@ -260,7 +261,8 @@ def main():
         elif skill == "list_toldme":
             s = told_sentence(r["text"])
             pairs = [p for p in [speech_pair(s)] if p] if s else []
-        elif skill == "mention":
+        elif skill in ("mention", "mention_v2"):
+            skill = "mention"
             pairs = [p for p in [mention_pair(t)] if p]
         elif skill == "speech":
             # Both orders: '"Go," she said.' and the speaker-first 'She said, "Go."'.
@@ -268,9 +270,13 @@ def main():
             pairs = [p for p in map(speech_pair, variants) if p]
         elif skill == "slot":
             pairs = [p for p in [slot_pair(t, rng)] if p]
+            # v2: v1 missed "or actually make it one"; more phrase-cue corrections, from their own
+            # generator so the v1 pairs don't shift.
+            if pairs and phrase_rng.random() < 0.3:
+                pairs += [p for p in [slot_pair(t, phrase_rng, phrase_only=True)] if p]
         elif skill in ("list", "list_articles"):
             pairs = list_pairs(r["text"], rng)
-        else:  # plain, reported, cue_words, ordinal_words: unchanged
+        else:  # plain, reported, cue_words, ordinal_words, inline_lists: unchanged
             ok = '"' not in t and not re.search(r"[\[\]{}]|^\s*[-*]|\n", t)
             pairs = [(t, t)] if ok else []
         # v2: a noisy copy of some pairs (asr_noise.py), marked "noisy". Drawn from its own
@@ -290,6 +296,12 @@ def main():
             made[label] = made.get(label, 0) + 1
             split = "test" if r["topic"] in TEST_TOPICS else "train"
             out[split].append({"skill": kind, "noisy": is_noisy, "input": inp, "output": target})
+    # v2: real Parakeet transcripts of training dictations (tts_asr.py), already checked.
+    asr = DATA / "asr_train.jsonl"
+    if asr.exists():
+        rows = [json.loads(l) for l in asr.open(encoding="utf-8")]
+        out["train"] += rows
+        made["asr transcripts"] = len(rows)
     for split, items in out.items():
         rng.shuffle(items)
         with (DATA / f"{split}.jsonl").open("w", encoding="utf-8") as f:
