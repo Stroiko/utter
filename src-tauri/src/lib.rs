@@ -1,6 +1,7 @@
 pub mod asr;
 pub mod audio;
 pub mod commands;
+pub mod copy_card;
 pub mod corrections;
 pub mod engine;
 pub mod errors;
@@ -77,6 +78,8 @@ pub fn run() {
             let declined = Declined::default();
             app.manage(Suggestions::new(declined.clone()));
             corrections::suggest::create_window(&handle)?;
+            app.manage(copy_card::CopyCards::default());
+            copy_card::create_window(&handle)?;
             indicator::create_window(&handle)?;
             let prompt = handle.clone();
             let watcher = Watcher::spawn(engine, store.clone(), declined, Box::new(move |s| corrections::suggest::offer(&prompt, s)))?;
@@ -125,6 +128,9 @@ pub fn run() {
             commands::formatting_remove,
             commands::style_get,
             commands::style_set,
+            commands::copy_card_current,
+            commands::copy_card_copy,
+            commands::copy_card_close,
             commands::suggestion_current,
             commands::suggestion_accept,
             commands::suggestion_dismiss
@@ -169,6 +175,10 @@ fn dictation_loop(
     let mic_store = store.clone();
     let recorder = MicRecorder::new(Box::new(move || mic_store.mic_device().unwrap_or(None)));
     let indicator = indicator::Indicator::spawn(app.clone(), store.clone(), recorder.meter())?;
+    // COM for the paster's text box check (UI Automation).
+    if !corrections::uia::init_thread() {
+        log::warn!("dictation: COM init failed; pasting without a text box check");
+    }
     let mut dictation = Dictation::new(recorder, transcriber, paste::system_paster()?, MIN_PRESS);
     let events = app.clone();
     dictation.set_state_listener(Box::new(move |state| {
@@ -236,14 +246,17 @@ fn dictation_loop(
             ChordOutput::PttUp => {
                 if let Some(r) = dictation.on_ptt_up() {
                     log::info!(
-                        "dictated {} chars | audio {} ms | asr {} ms | release->paste {} ms | {} | formatting {:?}",
+                        "dictated {} chars | audio {} ms | asr {} ms | release->paste {} ms | {:?} | formatting {:?}",
                         r.text.chars().count(),
                         r.audio_ms,
                         r.asr_ms,
                         r.total_ms,
-                        if r.pasted { "pasted" } else { "left on clipboard" },
+                        r.paste,
                         r.formatted
                     );
+                    if let Some(reason) = copy_card::Reason::for_outcome(r.paste) {
+                        copy_card::show(&app, &r.text, reason);
+                    }
                     let entry = record_history(&app, &store, &audio_dir, &r);
                     watch_for_corrections(&watcher, entry.as_ref(), r);
                 }

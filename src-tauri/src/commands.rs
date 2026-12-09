@@ -296,3 +296,24 @@ pub fn style_set(db: Db, category: crate::style::Category, tone: crate::style::T
     log::info!("style: {category:?} set to {tone:?}");
     Ok(styles)
 }
+
+// ---- Copy card (a dictation that couldn't be pasted) ----
+
+#[tauri::command]
+pub fn copy_card_current(cards: State<crate::copy_card::CopyCards>) -> Option<crate::copy_card::Card> {
+    cards.showing()
+}
+
+/// Copies the card's text to the clipboard. The card stays up; the page hides it after a moment.
+#[tauri::command]
+pub fn copy_card_copy(cards: State<crate::copy_card::CopyCards>, id: u64) -> Result<(), String> {
+    let text = cards.text_of(id).ok_or("That dictation is no longer showing")?;
+    crate::copy_card::copy_to_clipboard(&text).map_err(err)
+}
+
+#[tauri::command]
+pub fn copy_card_close(app: AppHandle, cards: State<crate::copy_card::CopyCards>, id: u64) {
+    if cards.close(id) {
+        crate::copy_card::hide(&app);
+    }
+}

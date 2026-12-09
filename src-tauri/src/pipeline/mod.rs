@@ -40,8 +40,11 @@ pub struct DictationResult {
     pub asr_ms: u64,
     /// Key release → paste sent.
     pub total_ms: u64,
-    /// False when the transcript was left on the clipboard instead (focus moved, input blocked).
+    /// False when the transcript was left on the clipboard instead (focus moved, input blocked)
+    /// or there was no text box to paste into.
     pub pasted: bool,
+    /// What the paste did (`pasted` is `paste == Pasted`).
+    pub paste: PasteOutcome,
     /// Foreground process at key-down, e.g. "slack.exe".
     pub app: Option<String>,
     /// The window the text was pasted into (an HWND as an integer).
@@ -229,6 +232,7 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             asr_ms,
             total_ms: released.elapsed().as_millis() as u64,
             pasted: outcome == PasteOutcome::Pasted,
+            paste: outcome,
             app: target.process_name.clone(),
             window: target.window,
             samples,

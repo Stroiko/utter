@@ -265,3 +265,21 @@ export const style = {
   get: () => invoke<Styles>("style_get"),
   set: (category: StyleCategory, tone: Tone) => invoke<Styles>("style_set", { category, tone }),
 };
+
+/** A dictation that couldn't be pasted, shown on the copy card. */
+export interface CopyCardData {
+  id: number;
+  text: string;
+  /** no_text_field: nothing was pasted. on_clipboard: it's already on the clipboard. */
+  reason: "no_text_field" | "on_clipboard";
+}
+
+export const copyCards = {
+  current: () => invoke<CopyCardData | null>("copy_card_current"),
+  copy: (id: number) => invoke<void>("copy_card_copy", { id }),
+  close: (id: number) => invoke<void>("copy_card_close", { id }),
+};
+
+export function onCopyCard(handler: (c: CopyCardData) => void): Promise<UnlistenFn> {
+  return listen<CopyCardData>("utter://copy-card", (e) => handler(e.payload));
+}
