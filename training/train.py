@@ -10,6 +10,7 @@ Run: <venv>/python training/train.py   (writes out/merged/)
 import json
 import pathlib
 import random
+import sys
 
 import torch
 from peft import LoraConfig, get_peft_model
@@ -82,7 +83,8 @@ def main():
     )
     trainer = Trainer(model=model, args=args, train_dataset=data, eval_dataset=eval_data,
                       data_collator=lambda b: collate(b, tok.pad_token_id))
-    trainer.train()
+    # --resume: continue from the last checkpoint (e.g. after the run was stopped).
+    trainer.train(resume_from_checkpoint=True if "--resume" in sys.argv else None)
     for entry in trainer.state.log_history:
         if "eval_loss" in entry:
             print(f"step {entry['step']}: held-out loss {entry['eval_loss']:.4f}")
