@@ -8,6 +8,7 @@ pub mod eval;
 pub mod foreground;
 pub mod history;
 pub mod indicator;
+pub mod insights;
 pub mod hotkey;
 pub mod paste;
 pub mod pipeline;
@@ -86,6 +87,7 @@ pub fn run() {
             commands::app_errors,
             commands::history_list,
             commands::history_stats,
+            commands::insights_get,
             commands::history_delete,
             commands::history_fix_word,
             commands::history_set_corrected,

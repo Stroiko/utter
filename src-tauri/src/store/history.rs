@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use super::Store;
 use crate::history::{day_streak, local_day, Stats};
+use crate::insights::InsightRow;
 
 /// A finished dictation to record.
 pub struct NewDictation<'a> {
@@ -155,6 +156,23 @@ impl Store {
         Ok(Stats { total_words: total_words as u64, wpm, streak_days: day_streak(&days, local_day(now, tz_offset_min)) })
     }
 
+    /// Every dictation as the Insights page needs it, oldest first.
+    pub fn insight_rows(&self) -> anyhow::Result<Vec<InsightRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT created_at, text, corrected, app, audio_ms, words FROM dictations ORDER BY created_at, id")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(InsightRow {
+                created_at: r.get(0)?,
+                text: r.get(1)?,
+                corrected: r.get(2)?,
+                app: r.get(3)?,
+                audio_ms: r.get::<_, i64>(4)? as u64,
+                words: r.get::<_, i64>(5)? as u32,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Clips marked "Use for testing" that still have audio: (id, file name, reference text).
     /// The reference is the corrected text when there is one.
     pub fn testing_clips(&self) -> anyhow::Result<Vec<(i64, String, String)>> {
@@ -203,6 +221,20 @@ mod tests {
         assert_eq!(texts(&s.history(Some("%"), 10).unwrap()), vec!["100% done"]);
         assert!(s.history(Some("_"), 10).unwrap().is_empty());
         assert_eq!(s.history(Some("  "), 10).unwrap().len(), 2, "blank search lists everything");
+    }
+
+    #[test]
+    fn insight_rows_returns_all_rows_oldest_first() {
+        let s = Store::open_in_memory().unwrap();
+        let a = add(&s, 200, "Second one here.");
+        add(&s, 100, "First.");
+        s.set_corrected(a, "Second one, fixed.").unwrap();
+        let rows = s.insight_rows().unwrap();
+        assert_eq!(rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), vec!["First.", "Second one here."]);
+        assert_eq!(rows[1].corrected.as_deref(), Some("Second one, fixed."));
+        assert_eq!((rows[1].words, rows[1].audio_ms, rows[1].app.as_deref()), (3, 1000, Some("notepad.exe")));
+        s.add_word("Medusa", crate::store::WordSource::Manual).unwrap();
+        assert_eq!(s.dictionary_count().unwrap(), 1);
     }
 
     #[test]
