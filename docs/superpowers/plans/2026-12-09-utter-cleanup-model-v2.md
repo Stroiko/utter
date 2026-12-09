@@ -29,3 +29,19 @@ and never edits more than v1 does.
 6. **Train** from base Qwen3-0.6B, same recipe; convert and quantize.
 7. **Ship**: `MODEL_FILE` -> `utter-cleanup-v2-q4_k_m.gguf`, new SHA-256 and size, release tag
    `cleanup-model-v2`. Merge only with Kevin's OK.
+
+## Outcome (2026-12-09)
+
+Round 1 failed the frozen exam (199/204): it learned to tidy punctuation and to quote numbers and
+function names. Round 2 limited edit noise to where formatting happens and halved the targeted quotes.
+
+| | v1 | v2 (round 2) |
+|---|---|---|
+| Held-out (800) | 731 | 781 |
+| Messy Parakeet transcripts (660) | 583 | 625 |
+| Hand-written (89) | 79 | 86 |
+| Leaves correct text alone (held-out) | 93% | 98% |
+| Frozen exam (204) | 203 | 201 |
+
+v2 missed the exam gate by 2 (a casing change and two wrong quotes in long run-ons) but over-edits
+less overall; Kevin approved shipping v2. SHA-256 0d6c9e0b..., 396,704,608 bytes (same size as v1).
