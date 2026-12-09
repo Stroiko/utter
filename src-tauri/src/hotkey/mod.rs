@@ -37,15 +37,20 @@ pub struct HotkeyEvent {
 struct HookState {
     tracker: ChordTracker,
     tx: Sender<HotkeyEvent>,
+    /// Test mode: also react to Ctrl/Win events sent by another program.
+    accept_injected: bool,
 }
 
 static STATE: OnceLock<Mutex<HookState>> = OnceLock::new();
 
 /// Installs the hook on a dedicated thread. Push-to-talk events (`PttDown`, `PttUp`, `PttAbort`)
 /// are sent on `tx`; `InjectMaskKey` is handled inside the hook and never sent.
-pub fn spawn_hook(tx: Sender<HotkeyEvent>) -> anyhow::Result<()> {
+///
+/// `accept_injected`: also react to Ctrl/Win events sent by another program (test mode only).
+/// Injected events for any other key are always ignored.
+pub fn spawn_hook(tx: Sender<HotkeyEvent>, accept_injected: bool) -> anyhow::Result<()> {
     STATE
-        .set(Mutex::new(HookState { tracker: ChordTracker::new(), tx }))
+        .set(Mutex::new(HookState { tracker: ChordTracker::new(), tx, accept_injected }))
         .map_err(|_| anyhow::anyhow!("keyboard hook already installed"))?;
 
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
@@ -80,6 +85,12 @@ fn classify(vk: u32) -> Key {
     }
 }
 
+/// Whether the hook should act on an event. Utter injects its own mask key and paste keystroke, so
+/// injected events are skipped, except Ctrl/Win when a test script is driving the app.
+fn should_handle(injected: bool, key: Key, accept_injected: bool) -> bool {
+    !injected || (accept_injected && matches!(key, Key::Ctrl | Key::Win))
+}
+
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
@@ -90,9 +101,15 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             WM_KEYUP | WM_SYSKEYUP => Some(KeyEvent::Up(classify(info.vkCode))),
             _ => None,
         };
-        if let (false, Some(ev)) = (injected, ev) {
+        if let Some(ev) = ev {
             if let Some(state) = STATE.get() {
                 if let Ok(mut s) = state.lock() {
+                    let key = match ev {
+                        KeyEvent::Down(k) | KeyEvent::Up(k) => k,
+                    };
+                    if !should_handle(injected, key, s.accept_injected) {
+                        return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+                    }
                     // Physical state before this event; corrects key-ups the hook never saw.
                     let mut outs = s.tracker.sync(is_down(&[VK_CONTROL]), is_down(&[VK_LWIN, VK_RWIN]));
                     outs.extend(s.tracker.feed(ev));
@@ -126,5 +143,32 @@ fn send_mask_key() {
     let inputs = [key(Default::default()), key(KEYEVENTF_KEYUP)];
     unsafe {
         SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn physical_keys_are_always_handled() {
+        for key in [Key::Ctrl, Key::Win, Key::Other(0x41)] {
+            assert!(should_handle(false, key, false));
+            assert!(should_handle(false, key, true));
+        }
+    }
+
+    #[test]
+    fn injected_ctrl_and_win_are_handled_only_in_test_mode() {
+        for key in [Key::Ctrl, Key::Win] {
+            assert!(should_handle(true, key, true));
+            assert!(!should_handle(true, key, false));
+        }
+    }
+
+    #[test]
+    fn injected_other_keys_are_always_ignored() {
+        assert!(!should_handle(true, Key::Other(0xE8), true));
+        assert!(!should_handle(true, Key::Other(0x56), false));
     }
 }

@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 use asr::{default_model_dir, Device, ParakeetTranscriber};
-use audio::MicRecorder;
+use audio::{FileRecorder, LevelMeter, MicRecorder, Recorder};
 use hotkey::{ChordOutput, HotkeyEvent};
 use paste::Target;
 use pipeline::{Dictation, DictationResult, MIN_PRESS};
@@ -142,8 +142,20 @@ fn dictation_loop(app: AppHandle, store: Arc<Store>, watcher: Watcher, work_tx: 
     let t0 = Instant::now();
     let transcriber = ParakeetTranscriber::load(&default_model_dir(), Device::Cpu)?;
     let mic_store = store.clone();
-    let recorder = MicRecorder::new(Box::new(move || mic_store.mic_device().unwrap_or(None)));
-    let indicator = indicator::Indicator::spawn(app.clone(), store.clone(), recorder.meter())?;
+    // Test-only: a script names a WAV file to use instead of the microphone.
+    let test_audio = std::env::var("UTTER_TEST_AUDIO").ok().filter(|p| !p.is_empty());
+    let (recorder, meter): (Box<dyn Recorder>, LevelMeter) = match &test_audio {
+        Some(path) => {
+            log::warn!("TEST MODE: audio comes from {path}; scripted key presses are accepted");
+            (Box::new(FileRecorder::new(path.into())), LevelMeter::default())
+        }
+        None => {
+            let mic = MicRecorder::new(Box::new(move || mic_store.mic_device().unwrap_or(None)));
+            let meter = mic.meter();
+            (Box::new(mic), meter)
+        }
+    };
+    let indicator = indicator::Indicator::spawn(app.clone(), store.clone(), meter)?;
     let mut dictation = Dictation::new(recorder, transcriber, paste::system_paster()?, MIN_PRESS);
     let events = app.clone();
     dictation.set_state_listener(Box::new(move |state| {
@@ -163,7 +175,7 @@ fn dictation_loop(app: AppHandle, store: Arc<Store>, watcher: Watcher, work_tx: 
             }
         }
     })?;
-    hotkey::spawn_hook(hotkey_tx)?;
+    hotkey::spawn_hook(hotkey_tx, test_audio.is_some())?;
     log::info!("ready in {} ms; hold Ctrl+Win to dictate", t0.elapsed().as_millis());
 
     let audio_dir = audio_dir();
