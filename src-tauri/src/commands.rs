@@ -522,11 +522,11 @@ pub fn autostart_get() -> Result<bool, String> {
     crate::autostart::is_on(&crate::autostart::RunKey).map_err(err)
 }
 
-/// Dev builds refuse, so a debug exe in `target/` never ends up starting at sign-in.
+/// Dev builds and test copies refuse, so no exe in `target/` or a temp folder starts at sign-in.
 #[tauri::command]
 pub fn autostart_set(on: bool) -> Result<bool, String> {
-    if cfg!(debug_assertions) {
-        return Err("Start with Windows works only in the installed app, not a dev build.".into());
+    if !crate::autostart::installed() {
+        return Err("Start with Windows works only in the installed app, not a dev build or test copy.".into());
     }
     crate::autostart::set(&crate::autostart::RunKey, on).map_err(err)
 }

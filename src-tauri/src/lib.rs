@@ -43,20 +43,24 @@ use store::{audio_dir, default_db_path, HistoryEntry, Store};
 pub fn run() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,transcribe_cpp=error")).init();
 
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         // Utter uses no raw device events. Left on (tao's default), Windows stops calling Utter's
         // own keyboard hook while an Utter window has focus, so no shortcut works there and the
         // Shortcuts dialog never hears the keys it's recording.
-        .device_event_filter(tauri::DeviceEventFilter::Always)
-        // One Utter at a time (two would both hook the keyboard). Opening it again brings the
-        // running one's window forward. Registered first, as the plugin requires.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .device_event_filter(tauri::DeviceEventFilter::Always);
+    // One Utter at a time (two would both hook the keyboard). Opening it again brings the running
+    // one's window forward. Registered first, as the plugin requires. A test copy with its own
+    // data folder is allowed alongside.
+    if !autostart::isolated() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(main) = app.get_webview_window("main") {
                 let _ = main.unminimize();
                 let _ = main.show();
                 let _ = main.set_focus();
             }
-        }))
+        }));
+    }
+    builder
         .setup(|app| {
             let handle = app.handle().clone();
             app.manage(AppErrors::default());
@@ -64,7 +68,7 @@ pub fn run() {
             let at_login = autostart::launched_at_login(std::env::args());
             app.manage(autostart::LoginLaunch(at_login));
             // Start with Windows is on by default. A failure only costs the default; Settings can still turn it on.
-            if let Err(e) = autostart::on_start(&autostart::RunKey, cfg!(not(debug_assertions))) {
+            if let Err(e) = autostart::on_start(&autostart::RunKey, autostart::installed()) {
                 log::warn!("autostart: couldn't update the sign-in entry: {e:#}");
             }
             // The main window starts hidden so neither its Windows border nor the wrong theme

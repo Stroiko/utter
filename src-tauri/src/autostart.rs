@@ -3,8 +3,8 @@
 //! made in Settings or in Task Manager's Startup apps.
 //!
 //! Everything lives in this user's registry (HKCU), never the all-users key: the Run value itself,
-//! and a marker saying the default was applied. Uninstalling removes both (windows/hooks.nsh), so a
-//! reinstall starts fresh with the default on.
+//! and the user's choice (on or off). Uninstalling removes the Run value (windows/hooks.nsh) but
+//! keeps the choice, so an upgrade or reinstall restores the entry only if the user had it on.
 
 /// The command-line flag Windows passes when it starts Utter at sign-in.
 pub const LOGIN_FLAG: &str = "--autostart";
@@ -21,25 +21,31 @@ pub trait StartupEntry {
     fn approve(&self) -> anyhow::Result<()>;
     /// Deletes the Run value and any Task Manager override.
     fn remove(&self) -> anyhow::Result<()>;
-    fn default_applied(&self) -> anyhow::Result<bool>;
-    fn mark_default_applied(&self) -> anyhow::Result<()>;
+    /// The user's saved choice; `None` until Utter has run once for this Windows user.
+    fn choice(&self) -> anyhow::Result<Option<bool>>;
+    fn save_choice(&self, on: bool) -> anyhow::Result<()>;
 }
 
-/// At each start of the installed app: the first time for this Windows user, turn Start with
-/// Windows on; after that, if it's on, point it at this exe (an update may have moved it).
-/// Dev builds (`release` false) never touch it, so a debug exe in `target/` is never registered.
-pub fn on_start(entry: &dyn StartupEntry, release: bool) -> anyhow::Result<()> {
-    if !release {
+/// At each start of the installed app. The first time for this Windows user the choice becomes
+/// "on". While it's on, the entry is (re)written to point at this exe, which also restores it
+/// after an uninstall-and-reinstall upgrade; a Task Manager "disabled" is left alone. Dev builds
+/// and test copies (`installed` false) never touch it, so no exe in `target/` or a temp folder is
+/// ever registered.
+pub fn on_start(entry: &dyn StartupEntry, installed: bool) -> anyhow::Result<()> {
+    if !installed {
         return Ok(());
     }
-    if !entry.default_applied()? {
-        entry.write()?;
-        entry.mark_default_applied()?;
-        log::info!("autostart: on by default");
-    } else if entry.exists()? {
+    let on = match entry.choice()? {
+        Some(on) => on,
+        None => {
+            log::info!("autostart: on by default");
+            true
+        }
+    };
+    if on {
         entry.write()?;
     }
-    Ok(())
+    entry.save_choice(on)
 }
 
 /// Will Windows start Utter at sign-in?
@@ -47,7 +53,7 @@ pub fn is_on(entry: &dyn StartupEntry) -> anyhow::Result<bool> {
     Ok(entry.exists()? && entry.approved()?)
 }
 
-/// Turns Start with Windows on or off and returns whether it's on now.
+/// Turns Start with Windows on or off, remembers the choice, and returns whether it's on now.
 pub fn set(entry: &dyn StartupEntry, on: bool) -> anyhow::Result<bool> {
     if on {
         entry.write()?;
@@ -55,11 +61,21 @@ pub fn set(entry: &dyn StartupEntry, on: bool) -> anyhow::Result<bool> {
     } else {
         entry.remove()?;
     }
-    // A choice made here counts as the user's: the default must not override it later.
-    entry.mark_default_applied()?;
+    entry.save_choice(on)?;
     let now = is_on(entry)?;
     log::info!("autostart: {}", if now { "on" } else { "off" });
     Ok(now)
+}
+
+/// Is this a test copy with its own data folder (scripts/e2e sets `UTTER_DATA_DIR`)? It runs next
+/// to the installed Utter, so it skips the one-at-a-time rule and never touches the sign-in entry.
+pub fn isolated() -> bool {
+    std::env::var_os("UTTER_DATA_DIR").is_some_and(|d| !d.is_empty())
+}
+
+/// Is this the installed app (a release build, not a test copy)? Only it may register itself.
+pub fn installed() -> bool {
+    cfg!(not(debug_assertions)) && !isolated()
 }
 
 /// Did Windows start Utter at sign-in (rather than the user opening it)?
@@ -74,9 +90,9 @@ pub struct LoginLaunch(pub bool);
 pub const ENTRY_NAME: &str = "Utter";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-/// Utter's own key, for the default-applied marker (also deleted on uninstall).
+/// Utter's own key, for the user's choice (kept on uninstall, so upgrades keep it).
 const UTTER_KEY: &str = r"Software\Utter";
-const DEFAULT_APPLIED: &str = "AutostartDefaultApplied";
+const CHOICE: &str = "StartWithWindows";
 
 /// This user's Run key (HKCU).
 pub struct RunKey;
@@ -93,17 +109,13 @@ fn remove_value(path: &str, name: &str) -> anyhow::Result<()> {
     }
 }
 
-fn has_value(path: &str, name: &str) -> anyhow::Result<bool> {
-    match windows_registry::CURRENT_USER.open(path).and_then(|k| k.get_value(name)) {
-        Ok(_) => Ok(true),
-        Err(e) if not_found(&e) => Ok(false),
-        Err(e) => Err(e.into()),
-    }
-}
-
 impl StartupEntry for RunKey {
     fn exists(&self) -> anyhow::Result<bool> {
-        has_value(RUN, ENTRY_NAME)
+        match windows_registry::CURRENT_USER.open(RUN).and_then(|k| k.get_value(ENTRY_NAME)) {
+            Ok(_) => Ok(true),
+            Err(e) if not_found(&e) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
     fn approved(&self) -> anyhow::Result<bool> {
         // Task Manager stores 12 bytes; an odd first byte (0x03) means switched off.
@@ -126,11 +138,15 @@ impl StartupEntry for RunKey {
         remove_value(RUN, ENTRY_NAME)?;
         remove_value(APPROVED, ENTRY_NAME)
     }
-    fn default_applied(&self) -> anyhow::Result<bool> {
-        has_value(UTTER_KEY, DEFAULT_APPLIED)
+    fn choice(&self) -> anyhow::Result<Option<bool>> {
+        match windows_registry::CURRENT_USER.open(UTTER_KEY).and_then(|k| k.get_u32(CHOICE)) {
+            Ok(v) => Ok(Some(v != 0)),
+            Err(e) if not_found(&e) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
     }
-    fn mark_default_applied(&self) -> anyhow::Result<()> {
-        windows_registry::CURRENT_USER.create(UTTER_KEY)?.set_u32(DEFAULT_APPLIED, 1)?;
+    fn save_choice(&self, on: bool) -> anyhow::Result<()> {
+        windows_registry::CURRENT_USER.create(UTTER_KEY)?.set_u32(CHOICE, on as u32)?;
         Ok(())
     }
 }
@@ -145,7 +161,7 @@ mod tests {
         /// The exe the Run value points at, if any.
         run: RefCell<Option<String>>,
         disabled_in_task_manager: Cell<bool>,
-        applied: Cell<bool>,
+        choice: Cell<Option<bool>>,
         exe: RefCell<String>,
         broken: bool,
     }
@@ -155,6 +171,11 @@ mod tests {
             let f = Fake::default();
             *f.exe.borrow_mut() = exe.into();
             f
+        }
+        /// What the uninstaller does: the Run value goes, the choice stays.
+        fn uninstall(&self) {
+            *self.run.borrow_mut() = None;
+            self.disabled_in_task_manager.set(false);
         }
     }
 
@@ -181,17 +202,17 @@ mod tests {
             self.disabled_in_task_manager.set(false);
             Ok(())
         }
-        fn default_applied(&self) -> anyhow::Result<bool> {
-            Ok(self.applied.get())
+        fn choice(&self) -> anyhow::Result<Option<bool>> {
+            Ok(self.choice.get())
         }
-        fn mark_default_applied(&self) -> anyhow::Result<()> {
-            self.applied.set(true);
+        fn save_choice(&self, on: bool) -> anyhow::Result<()> {
+            self.choice.set(Some(on));
             Ok(())
         }
     }
 
     #[test]
-    fn the_first_release_run_turns_it_on() {
+    fn the_first_installed_run_turns_it_on() {
         let f = Fake::at("C:/Utter/utter.exe");
         on_start(&f, true).unwrap();
         assert!(is_on(&f).unwrap());
@@ -207,26 +228,34 @@ mod tests {
     }
 
     #[test]
-    fn turning_it_off_before_the_default_ran_still_counts() {
-        let f = Fake::at("C:/Utter/utter.exe");
-        set(&f, false).unwrap();
-        on_start(&f, true).unwrap();
-        assert!(!is_on(&f).unwrap());
+    fn an_upgrade_that_uninstalls_first_keeps_the_choice() {
+        let on = Fake::at("C:/Utter/utter.exe");
+        on_start(&on, true).unwrap();
+        on.uninstall();
+        on_start(&on, true).unwrap();
+        assert!(is_on(&on).unwrap(), "on comes back after the reinstall");
+
+        let off = Fake::at("C:/Utter/utter.exe");
+        on_start(&off, true).unwrap();
+        set(&off, false).unwrap();
+        off.uninstall();
+        on_start(&off, true).unwrap();
+        assert!(!is_on(&off).unwrap(), "off stays off after the reinstall");
     }
 
     #[test]
-    fn dev_builds_never_register() {
+    fn dev_builds_and_test_copies_never_register() {
         let f = Fake::at("C:/dev/target/debug/utter.exe");
         on_start(&f, false).unwrap();
         assert!(!f.exists().unwrap());
-        assert!(!f.applied.get(), "a dev run doesn't use up the first-run default");
+        assert_eq!(f.choice.get(), None, "they don't use up the first-run default");
     }
 
     #[test]
     fn a_failed_default_is_tried_again_next_run() {
         let broken = Fake { broken: true, ..Fake::at("x") };
         assert!(on_start(&broken, true).is_err());
-        assert!(!broken.applied.get());
+        assert_eq!(broken.choice.get(), None);
     }
 
     #[test]
