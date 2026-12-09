@@ -13,7 +13,7 @@ const LIST_CUE_WORDS: &[&str] = &[
 /// Phrases that mark a self-correction, as word sequences.
 const CORRECTION_CUES: &[&[&str]] = &[
     &["actually"], &["no"], &["i", "mean"], &["sorry"], &["wait"], &["or", "rather"], &["scratch", "that"],
-    &["make", "it"], &["make", "that"], &["i", "meant"], &["i", "meant", "to", "say"],
+    &["make", "it"], &["make", "that"], &["sorry", "i", "meant"], &["no", "i", "meant"],
 ];
 /// The longest self-correction that may be removed, cue included.
 const MAX_CORRECTION_DROP: usize = 8;
@@ -115,6 +115,8 @@ fn is_spoken_list(input: &[String], output: &[String], output_text: &str) -> boo
 /// corrected words after it ("meet at 2, actually 3"). A run may start a sentence only when the
 /// word after it repeats the run's first word, i.e. the speaker restarted the same phrase ("the
 /// cat, sorry, I meant the dog"); so "I'm sorry, I can't come" and "Sorry, I meant to call" stay.
+/// The run and the words after it stay in one sentence: "I said no. I will appeal." is two
+/// sentences, not a correction.
 fn is_correction(input: &[(String, bool)], output: &[String]) -> bool {
     let gone = input.len().saturating_sub(output.len());
     if gone == 0 || gone > MAX_CORRECTION_DROP {
@@ -125,8 +127,10 @@ fn is_correction(input: &[(String, bool)], output: &[String]) -> bool {
         let words_after = start + gone < input.len();
         let same_slot = words_after && input[start].0 == input[start + gone].0;
         let may_start_here = !input[start].1 || same_slot;
+        let one_sentence = input[start + 1..start + gone].iter().all(|(_, s)| !s) && (!words_after || !input[start + gone].1);
         let rest_matches = input[..start].iter().chain(&input[start + gone..]).map(|(w, _)| w).eq(output.iter());
         may_start_here
+            && one_sentence
             && words_after
             && rest_matches
             // A correction replaces something said before the cue: "2, actually" (not a lone "Actually,").
@@ -226,7 +230,20 @@ mod tests {
         assert!(check("The cat, sorry, I meant the dog sat on the mat.", "The dog sat on the mat."));
         assert!(check("The cat, I mean the dog, sat on the mat.", "The dog sat on the mat."));
         assert!(check("We're done. The red one, no wait, the blue one fits.", "We're done. The blue one fits."));
-        assert!(check("Send it to Tom, I meant to say Sarah.", "Send it to Sarah."));
+        assert!(check("Send it to Tom, no, I meant Sarah.", "Send it to Sarah."));
+    }
+
+    #[test]
+    fn a_correction_stays_inside_one_sentence() {
+        // A whole sentence is not a self-correction, even when the next one opens the same way.
+        assert!(!check("I said no. I will appeal.", "I will appeal."));
+        assert!(!check("Let's meet at 2. Actually, 3 works.", "Let's meet at 3 works."));
+    }
+
+    #[test]
+    fn i_meant_is_a_cue_only_after_sorry_or_no() {
+        assert!(!check("I told him what I meant about the budget.", "I told him about the budget."));
+        assert!(!check("I told him what I meant to say about the budget.", "I told him about the budget."));
     }
 
     #[test]

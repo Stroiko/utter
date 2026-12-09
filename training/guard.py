@@ -10,7 +10,8 @@ import re
 
 # List markers the model may add at the start of a line: "1." / "1)" / "-" / "*".
 _MARKER = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+", re.M)
-_WORD = re.compile(r"[a-z0-9]+(?:'[a-z0-9]+)*")
+# Any letters or digits, in any script, like Rust's char::is_alphanumeric (\w without "_").
+_WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
 
 # Words a spoken list cue can consist of; dropping only these is allowed.
 LIST_CUE_WORDS = {
@@ -43,7 +44,7 @@ def _dropped(small: list[str], big: list[str]) -> list[str] | None:
 
 
 CORRECTION_CUES = [["actually"], ["no"], ["i", "mean"], ["sorry"], ["wait"], ["or", "rather"],
-                   ["scratch", "that"], ["make", "it"], ["make", "that"], ["i", "meant"], ["i", "meant", "to", "say"]]
+                   ["scratch", "that"], ["make", "it"], ["make", "that"], ["sorry", "i", "meant"], ["no", "i", "meant"]]
 
 
 _LINE_MARKER = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+")
@@ -55,7 +56,7 @@ def _sentence_starts(text: str) -> list[bool]:
     for line in text.replace("’", "'").replace("‘", "'").splitlines():
         line = _LINE_MARKER.sub("", line)
         start = True
-        for m in re.finditer(r"[a-z0-9]+(?:'[a-z0-9]+)*|[.!?]", line.lower()):
+        for m in re.finditer(_WORD.pattern + r"|[.!?]", line.lower()):
             if m.group(0) in ".!?":
                 start = True
             else:
@@ -93,7 +94,8 @@ def _is_spoken_list(wi: list[str], wo: list[str], out: str) -> bool:
 
 def _is_correction(wi: list[str], starts: list[bool], wo: list[str]) -> bool:
     """One run of at most 8 words ending in a correction cue, with words after it; at a sentence
-    start only when the next word repeats the run's first ("the cat, sorry, I meant the dog")."""
+    start only when the next word repeats the run's first ("the cat, sorry, I meant the dog").
+    The run and the word after it stay in one sentence."""
     gone = len(wi) - len(wo)
     if not 0 < gone <= MAX_CORRECTION_DROP:
         return False
@@ -101,7 +103,8 @@ def _is_correction(wi: list[str], starts: list[bool], wo: list[str]) -> bool:
         run = wi[start:start + gone]
         after = start + gone < len(wi)
         same_slot = after and wi[start] == wi[start + gone]
-        if ((not starts[start] or same_slot) and after and wi[:start] + wi[start + gone:] == wo
+        one_sentence = not any(starts[start + 1:start + gone]) and not (after and starts[start + gone])
+        if ((not starts[start] or same_slot) and one_sentence and after and wi[:start] + wi[start + gone:] == wo
                 and any(len(run) > len(c) and run[-len(c):] == c for c in CORRECTION_CUES)):
             return True
     return False
@@ -126,7 +129,11 @@ if __name__ == "__main__":
     assert not check("I have no idea why the build failed today.", "I have no idea.")
     assert not check("Actually, the build failed today.", "The build failed today.")
     assert check("The cat, sorry, I meant the dog sat on the mat.", "The dog sat on the mat.")
-    assert check("Send it to Tom, I meant to say Sarah.", "Send it to Sarah.")
+    assert check("Send it to Tom, no, I meant Sarah.", "Send it to Sarah.")
+    assert not check("I said no. I will appeal.", "I will appeal.")
+    assert not check("I told him what I meant to say about the budget.", "I told him about the budget.")
+    assert not check("Send it to 李.", "Send it to 王.")  # names in any script are words
+    assert not check("Álex said no. Àlex will appeal.", "Àlex will appeal.")
     assert not check("I'm sorry, I can't come tonight.", "I can't come tonight.")
     assert not check("Sorry, I meant to call you.", "To call you.")
     assert not check("Tom, sorry, Sarah is coming.", "Sarah is coming.")
