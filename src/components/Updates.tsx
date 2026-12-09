@@ -33,7 +33,7 @@ export function Updates() {
     setState({ kind: "installing", info });
     setError(null);
     try {
-      await updates.install(); // Utter quits once the installer starts.
+      await updates.install(info.latest!); // Utter quits once the installer starts.
     } catch (e) {
       setState({ kind: "checked", info });
       setError(String(e));
@@ -53,21 +53,22 @@ export function Updates() {
             {state.kind === "checking" && "Checking…"}
             {info && info.latest === null && "No release is published yet."}
             {info && info.latest !== null && !info.newer && "You have the latest version."}
-            {info?.newer && state.kind === "checked" && `Utter ${info.latest} is available.`}
+            {info?.newer && state.kind === "checked" && info.installable && `Utter ${info.latest} is available.`}
+            {info?.newer && !info.installable && `Utter ${info.latest} is available. Download it from the release page.`}
             {state.kind === "installing" && "Downloading the installer… Utter closes when it starts."}
           </p>
         </div>
         <div className="update-actions">
           {info?.newer && info.notes_url && (
             <button type="button" className="btn-quiet" onClick={() => updates.openNotes(info.notes_url!).catch((e) => setError(String(e)))}>
-              What's new
+              {info.installable ? "What's new" : "Open release page"}
             </button>
           )}
-          {info?.newer ? (
+          {info?.newer && info.installable ? (
             <button type="button" className="btn-honey" disabled={state.kind === "installing"} onClick={() => install(info)}>
               Update to {info.latest}
             </button>
-          ) : (
+          ) : info?.newer ? null : (
             <button type="button" className="btn-quiet" disabled={state.kind === "checking"} onClick={check}>
               Check for updates
             </button>

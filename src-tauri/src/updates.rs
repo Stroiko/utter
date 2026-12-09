@@ -22,6 +22,8 @@ pub struct UpdateInfo {
     pub newer: bool,
     /// The release page, for "what's new".
     pub notes_url: Option<String>,
+    /// Can Utter install it itself? Only a release with one setup file and a published checksum.
+    pub installable: bool,
 }
 
 /// The latest release, as much of it as Utter needs.
@@ -42,22 +44,36 @@ pub struct Installer {
     pub sha256: Option<String>,
 }
 
-/// "v1.2.3" or "1.2.3" -> [1, 2, 3]. `None` for anything else (pre-release tags included).
-pub fn parse_version(v: &str) -> Option<Vec<u64>> {
-    let v = v.trim().trim_start_matches(['v', 'V']);
-    let parts: Option<Vec<u64>> = v.split('.').map(|p| p.parse().ok()).collect();
-    parts.filter(|p| !p.is_empty() && p.len() <= 4)
+/// A version: its numbers, and whether it's a pre-release ("-rc.1").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    pub numbers: Vec<u64>,
+    pub pre: bool,
 }
 
-/// Is `latest` a newer version than `current`? "1.2" and "1.2.0" are the same version.
+/// "v1.2.3", "1.2.3", "1.2.3-rc.1" or "1.2.3+build.5" (build metadata ignored). `None` for
+/// anything else.
+pub fn parse_version(v: &str) -> Option<Version> {
+    let v = v.trim().trim_start_matches(['v', 'V']);
+    let v = v.split('+').next().unwrap_or(v);
+    let (core, pre) = match v.split_once('-') {
+        Some((core, pre)) => (core, !pre.is_empty()),
+        None => (v, false),
+    };
+    let numbers: Option<Vec<u64>> = core.split('.').map(|p| p.parse().ok()).collect();
+    numbers.filter(|p| !p.is_empty() && p.len() <= 4).map(|numbers| Version { numbers, pre })
+}
+
+/// Is `latest` a newer version than `current`? "1.2" and "1.2.0" are the same version, and a
+/// release is newer than its own pre-releases ("0.2.0" over "0.2.0-rc.1").
 pub fn is_newer(latest: &str, current: &str) -> bool {
     let (Some(mut a), Some(mut b)) = (parse_version(latest), parse_version(current)) else {
         return false;
     };
-    let n = a.len().max(b.len());
-    a.resize(n, 0);
-    b.resize(n, 0);
-    a > b
+    let n = a.numbers.len().max(b.numbers.len());
+    a.numbers.resize(n, 0);
+    b.numbers.resize(n, 0);
+    a.numbers > b.numbers || (a.numbers == b.numbers && b.pre && !a.pre)
 }
 
 /// Reads GitHub's "latest release" JSON. The installer is the one asset whose name ends in
@@ -89,7 +105,7 @@ pub fn parse_release(json: &str) -> anyhow::Result<Release> {
         })
         .collect();
     Ok(Release {
-        version: tag.trim_start_matches(['v', 'V']).to_string(),
+        version: tag.trim().trim_start_matches(['v', 'V']).to_string(),
         page: v["html_url"].as_str().unwrap_or_default().to_string(),
         // Two setup files would be a guess; offer none and let the user pick on the page.
         installer: if installers.len() == 1 { installers.into_iter().next() } else { None },
@@ -97,12 +113,24 @@ pub fn parse_release(json: &str) -> anyhow::Result<Release> {
 }
 
 pub fn info(release: Option<&Release>) -> UpdateInfo {
+    let newer = release.is_some_and(|r| is_newer(&r.version, CURRENT));
     UpdateInfo {
         current: CURRENT.to_string(),
         latest: release.map(|r| r.version.clone()),
-        newer: release.is_some_and(|r| is_newer(&r.version, CURRENT)),
-        notes_url: release.map(|r| r.page.clone()).filter(|p| p.starts_with("https://github.com/")),
+        newer,
+        notes_url: release.map(|r| r.page.clone()).filter(|p| is_release_page(p)),
+        installable: newer && release.and_then(|r| r.installer.as_ref()).is_some_and(|i| i.sha256.is_some()),
     }
+}
+
+/// Is `url` a release page of Utter's own repository ("https://github.com/<repo>/releases/tag/...")?
+pub fn is_release_page(url: &str) -> bool {
+    let Some(repo) = RELEASE_REPO else {
+        return false;
+    };
+    let prefix = format!("https://github.com/{repo}/releases/tag/");
+    url.strip_prefix(&prefix)
+        .is_some_and(|tag| !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+')))
 }
 
 fn agent() -> ureq::Agent {
@@ -129,42 +157,101 @@ pub fn fetch_latest() -> anyhow::Result<Option<Release>> {
     }
 }
 
-/// Checks a downloaded installer: the size GitHub listed and the SHA-256 it published. A release
-/// without a published SHA-256 isn't installed: there would be nothing to check the file against.
-pub fn verify(file: &Path, installer: &Installer) -> anyhow::Result<()> {
-    let expected = installer
-        .sha256
-        .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("GitHub didn't publish a checksum for this installer, so Utter won't run it. Download it from the release page instead."))?;
-    let len = std::fs::metadata(file)?.len();
+/// Checks an installer's bytes, read from `file` (a handle the caller keeps open so the file can't
+/// change before it runs): the size GitHub listed and the SHA-256 it published.
+pub fn verify(file: &mut std::fs::File, installer: &Installer) -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek};
+    let expected = installer.sha256.as_deref().ok_or_else(no_checksum)?;
+    let len = file.metadata()?.len();
     anyhow::ensure!(len == installer.size, "the download was incomplete ({len} of {} bytes)", installer.size);
-    anyhow::ensure!(crate::formatting::model::sha256_file(file)? == expected, "the downloaded installer didn't match its checksum");
+    file.rewind()?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    anyhow::ensure!(actual == expected, "the downloaded installer didn't match its checksum");
     Ok(())
 }
 
-/// Downloads the installer into a fresh folder under %TEMP% and checks it. Returns its path.
-pub fn download(installer: &Installer) -> anyhow::Result<PathBuf> {
+fn no_checksum() -> anyhow::Error {
+    anyhow::anyhow!("GitHub didn't publish a checksum for this installer, so Utter won't run it. Download it from the release page instead.")
+}
+
+/// A downloaded, checked installer. The open handle lets other programs read the file but not
+/// change, rename or delete it, so what runs is what was checked. Keep it until the installer has
+/// started.
+pub struct CheckedInstaller {
+    pub path: PathBuf,
+    _lock: std::fs::File,
+}
+
+/// A new folder only this run created, under %LOCALAPPDATA%\Utter\updates.
+fn fresh_dir() -> anyhow::Result<PathBuf> {
+    use std::hash::{BuildHasher, Hasher};
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Utter").join("updates");
+    std::fs::create_dir_all(&base)?;
+    for _ in 0..8 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u32(std::process::id());
+        let dir = base.join(format!("{:016x}", h.finish()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    anyhow::bail!("couldn't make a folder for the download")
+}
+
+/// Opens `path` for reading while refusing anyone else write, rename or delete access.
+fn open_locked(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0x1); // FILE_SHARE_READ only
+    }
+    options.open(path)
+}
+
+/// Downloads the installer into a fresh folder, then checks it through a locked handle.
+pub fn download(installer: &Installer) -> anyhow::Result<CheckedInstaller> {
     use std::io::Write;
+    anyhow::ensure!(installer.sha256.is_some(), no_checksum());
     anyhow::ensure!(installer.url.starts_with("https://github.com/"), "the installer isn't on GitHub");
     // Only a plain file name: never let the release choose where the file goes.
     let name = Path::new(&installer.name).file_name().ok_or_else(|| anyhow::anyhow!("bad installer name"))?;
-    let dir = std::env::temp_dir().join(format!("utter-update-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+    let dir = fresh_dir()?;
     let path = dir.join(name);
-    let result = (|| -> anyhow::Result<()> {
+    let result = (|| -> anyhow::Result<CheckedInstaller> {
         let mut reader = agent().get(&installer.url).call()?.into_reader();
-        let mut file = std::fs::File::create(&path)?;
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
         std::io::copy(&mut reader, &mut file)?;
         file.flush()?;
         drop(file);
-        verify(&path, installer)
+        let mut lock = open_locked(&path)?;
+        verify(&mut lock, installer)?;
+        Ok(CheckedInstaller { path: path.clone(), _lock: lock })
     })();
-    if let Err(e) = result {
+    if result.is_err() {
         let _ = std::fs::remove_dir_all(&dir);
-        return Err(e);
     }
-    Ok(path)
+    result
+}
+
+/// Deletes installers left from earlier updates (each lives in its own folder).
+pub fn clean_old_downloads() {
+    if let Some(base) = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Utter").join("updates")) {
+        let _ = std::fs::remove_dir_all(base);
+    }
 }
 
 #[cfg(test)]
@@ -184,7 +271,10 @@ mod tests {
         assert!(!is_newer("v0.1.0", "0.1.0"));
         assert!(!is_newer("0.1", "0.1.0"));
         assert!(!is_newer("0.0.9", "0.1.0"));
-        assert!(!is_newer("v0.2.0-beta", "0.1.0"), "not a plain version: ignored");
+        assert!(is_newer("v0.2.0+build.1", "0.1.0"), "build metadata is ignored");
+        assert!(is_newer("0.2.0", "0.2.0-rc.1"), "a release beats its own pre-release");
+        assert!(!is_newer("0.2.0-rc.1", "0.2.0"));
+        assert!(!is_newer("latest", "0.1.0"));
     }
 
     #[test]
@@ -219,23 +309,54 @@ mod tests {
         assert!(!info(None).newer);
         let same = parse_release(&release_json(&format!("v{CURRENT}"), SETUP)).unwrap();
         assert!(!info(Some(&same)).newer);
+        assert!(i.installable, "one setup file with a checksum");
+        let no_digest = SETUP.replace("\"digest\"", "\"x\"");
+        assert!(!info(Some(&parse_release(&release_json("v99.0.0", &no_digest)).unwrap())).installable);
     }
 
     #[test]
     fn verify_checks_size_and_checksum_and_needs_a_checksum() {
         let dir = std::env::temp_dir().join(format!("utter-update-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("setup.exe");
-        std::fs::write(&file, b"hello").unwrap();
+        let path = dir.join("setup.exe");
+        std::fs::write(&path, b"hello").unwrap();
+        let mut file = open_locked(&path).unwrap();
         let good = parse_release(&release_json("v0.2.0", SETUP)).unwrap().installer.unwrap();
-        verify(&file, &good).unwrap();
+        verify(&mut file, &good).unwrap();
         let wrong = Installer { sha256: Some("0".repeat(64)), ..good.clone() };
-        assert!(verify(&file, &wrong).is_err());
+        assert!(verify(&mut file, &wrong).is_err());
         let short = Installer { size: 9, ..good.clone() };
-        assert!(verify(&file, &short).is_err());
-        let unsigned = Installer { sha256: None, ..good };
-        assert!(verify(&file, &unsigned).is_err());
+        assert!(verify(&mut file, &short).is_err());
+        let unchecked = Installer { sha256: None, ..good };
+        assert!(verify(&mut file, &unchecked).is_err());
+        drop(file);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_installer_cant_be_changed_or_deleted() {
+        let dir = std::env::temp_dir().join(format!("utter-update-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("setup.exe");
+        std::fs::write(&path, b"hello").unwrap();
+        let lock = open_locked(&path).unwrap();
+        assert!(std::fs::OpenOptions::new().write(true).open(&path).is_err(), "no writing");
+        assert!(std::fs::remove_file(&path).is_err(), "no deleting");
+        assert!(std::fs::rename(&path, dir.join("x.exe")).is_err(), "no renaming");
+        assert!(std::fs::read(&path).is_ok(), "reading (and so running) is fine");
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_this_repositorys_release_pages_open() {
+        assert!(!is_release_page("https://github.com/someone/else/releases/tag/v1"));
+        assert!(!is_release_page("https://github.com/x/y/releases/download/v1/a.exe"));
+        if let Some(repo) = RELEASE_REPO {
+            assert!(is_release_page(&format!("https://github.com/{repo}/releases/tag/v0.2.0")));
+            assert!(!is_release_page(&format!("https://github.com/{repo}/releases/tag/v0.2.0\" & calc")));
+        }
     }
 
     #[test]

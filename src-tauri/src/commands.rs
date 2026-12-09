@@ -553,6 +553,7 @@ pub fn launched_at_login(login: State<crate::autostart::LoginLaunch>) -> bool {
 #[tauri::command]
 pub async fn update_check() -> Result<crate::updates::UpdateInfo, String> {
     tauri::async_runtime::spawn_blocking(|| {
+        crate::updates::clean_old_downloads();
         let release = crate::updates::fetch_latest()?;
         let info = crate::updates::info(release.as_ref());
         log::info!("updates: checked ({})", if info.newer { "newer version available" } else { "up to date" });
@@ -563,12 +564,29 @@ pub async fn update_check() -> Result<crate::updates::UpdateInfo, String> {
     .map_err(err)
 }
 
-/// Downloads the latest release's installer, checks it, starts it, and quits so it can replace
-/// Utter. Asks GitHub again rather than trusting what the page shows.
+/// One update at a time.
+static INSTALLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Downloads the installer of `version` (the one the user was offered), checks it, starts it, and
+/// quits so it can replace Utter. Asks GitHub again rather than trusting the page, and refuses if
+/// the latest release is no longer `version`.
 #[tauri::command]
-pub async fn update_install(app: AppHandle) -> Result<(), String> {
-    let path = tauri::async_runtime::spawn_blocking(|| {
+pub async fn update_install(app: AppHandle, version: String) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    if INSTALLING.swap(true, Ordering::SeqCst) {
+        return Err("An update is already downloading.".into());
+    }
+    let result = install_update(&app, version).await;
+    if result.is_err() {
+        INSTALLING.store(false, Ordering::SeqCst);
+    }
+    result
+}
+
+async fn install_update(app: &AppHandle, version: String) -> Result<(), String> {
+    let checked = tauri::async_runtime::spawn_blocking(move || {
         let release = crate::updates::fetch_latest()?.ok_or_else(|| anyhow::anyhow!("no release is published yet"))?;
+        anyhow::ensure!(release.version == version, "a newer release came out since you checked; check again");
         anyhow::ensure!(crate::updates::is_newer(&release.version, crate::updates::CURRENT), "Utter is already up to date");
         let installer = release
             .installer
@@ -578,23 +596,32 @@ pub async fn update_install(app: AppHandle) -> Result<(), String> {
     .await
     .map_err(|e| e.to_string())?
     .map_err(err)?;
-    std::process::Command::new(&path).spawn().map_err(|e| format!("couldn't start the installer: {e}"))?;
-    log::info!("updates: installer started; quitting");
-    // The cleanup model's server runs from the install folder; stop it so the installer can replace it.
+    // The cleanup model's server runs from the install folder; stop it (and one still loading) so
+    // the installer can replace it.
     if let Some(fm) = app.try_state::<Arc<crate::formatting::manager::FormattingManager>>() {
-        fm.shutdown();
+        let fm = fm.inner().clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || fm.shutdown_and_wait(std::time::Duration::from_secs(30))).await;
     }
+    // "/UPDATE": install over this version in place instead of uninstalling it first, which keeps
+    // Utter's settings in Windows (like a Task Manager "disabled") as they are.
+    std::process::Command::new(&checked.path)
+        .arg("/UPDATE")
+        .spawn()
+        .map_err(|e| format!("couldn't start the installer: {e}"))?;
+    drop(checked);
+    log::info!("updates: installer started; quitting");
     app.exit(0);
     Ok(())
 }
 
-/// Opens the release page in the default browser. Only GitHub release pages.
+/// Opens a release page of Utter's repository in the default browser.
 #[tauri::command]
 pub fn update_open_notes(url: String) -> Result<(), String> {
-    let ok = url.starts_with("https://github.com/") && url.contains("/releases/") && !url.contains(['"', ' ', '\n']);
-    if !ok {
+    if !crate::updates::is_release_page(&url) {
         return Err("not a release page".into());
     }
-    std::process::Command::new("explorer").arg(&url).spawn().map_err(|e| e.to_string())?;
+    // Windows' own explorer.exe by full path, never a file of that name next to Utter.
+    let windows = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
+    std::process::Command::new(windows.join("explorer.exe")).arg(&url).spawn().map_err(|e| e.to_string())?;
     Ok(())
 }
