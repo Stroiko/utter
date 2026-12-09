@@ -36,6 +36,26 @@ fn strip_marker(line: &str) -> (&str, bool) {
     (line, false)
 }
 
+/// Words whose full stop doesn't end a sentence ("Dr. Smith").
+const ABBREVIATIONS: &[&str] = &["mr", "mrs", "ms", "dr", "st", "jr", "sr", "prof", "vs", "etc"];
+
+/// Does `chars[i]` end a sentence or clause? Full-width 。！？ always do. ". ! ? ; : …" do when
+/// a space or the end follows (closing quotes and brackets skipped), so "2.5" and "2:30" don't,
+/// and a full stop after an abbreviation doesn't. `prev` is the word right before it, if any.
+fn ends_clause(chars: &[char], i: usize, prev: Option<&str>) -> bool {
+    match chars[i] {
+        '\u{3002}' | '\u{FF01}' | '\u{FF1F}' => true,
+        c @ ('.' | '!' | '?' | ';' | ':' | '\u{2026}') => {
+            if c == '.' && prev.is_some_and(|w| ABBREVIATIONS.contains(&w)) {
+                return false;
+            }
+            let next = chars[i + 1..].iter().find(|n| !matches!(n, '"' | '\'' | '\u{201D}' | ')' | ']' | '\u{BB}'));
+            next.is_none_or(|n| n.is_whitespace())
+        }
+        _ => false,
+    }
+}
+
 /// Lowercase words, each flagged when it starts a sentence, ignoring punctuation and list markers
 /// ("don't" stays one word).
 fn words_with_starts(text: &str) -> Vec<(String, bool)> {
@@ -55,10 +75,13 @@ fn words_with_starts(text: &str) -> Vec<(String, bool)> {
                 }
                 cur.extend(c.to_lowercase());
             } else {
+                let mut prev = None;
                 if !cur.is_empty() {
-                    out.push((std::mem::take(&mut cur), cur_start));
+                    let w = std::mem::take(&mut cur);
+                    prev = Some(w.clone());
+                    out.push((w, cur_start));
                 }
-                if matches!(c, '.' | '!' | '?') {
+                if ends_clause(&chars, i, prev.as_deref()) {
                     sentence_start = true;
                 }
             }
@@ -238,6 +261,28 @@ mod tests {
         // A whole sentence is not a self-correction, even when the next one opens the same way.
         assert!(!check("I said no. I will appeal.", "I will appeal."));
         assert!(!check("Let's meet at 2. Actually, 3 works.", "Let's meet at 3 works."));
+        assert!(!check("I said \"no.\" I will appeal.", "I will appeal."));
+        assert!(!check("I said no\u{3002}I will appeal\u{3002}", "I will appeal\u{3002}"));
+        assert!(!check("I said no! I will appeal.", "I will appeal."));
+    }
+
+    #[test]
+    fn a_clause_is_not_a_correction() {
+        assert!(!check("I can wait; I have all afternoon.", "I have all afternoon."));
+        assert!(!check("I can wait: I have all afternoon.", "I have all afternoon."));
+    }
+
+    #[test]
+    fn decimals_times_and_abbreviations_dont_end_a_sentence() {
+        assert!(check("Send it to Dr. Smith, no, I mean Dr. Jones.", "Send it to Dr. Jones."));
+        assert!(check("Meet at 2.5, actually 3.", "Meet at 3."));
+        assert!(check("Meet at 2:30, actually 3:00.", "Meet at 3:00."));
+    }
+
+    #[test]
+    fn unicode_cases_match_the_python_guard() {
+        assert!(!check("\u{130}stanbul", "I stanbul"));
+        assert!(check("Let us meet at 2\u{2028}actually 3.", "Let us meet at 3."));
     }
 
     #[test]

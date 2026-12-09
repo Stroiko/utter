@@ -8,10 +8,72 @@ pastes the original instead. Every training pair must pass this check too.
 
 import re
 
-# List markers the model may add at the start of a line: "1." / "1)" / "-" / "*".
-_MARKER = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+", re.M)
-# Any letters or digits, in any script, like Rust's char::is_alphanumeric (\w without "_").
-_WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
+# The tokenizer below is a line-by-line port of guard.rs (strip_marker, ends_clause,
+# words_with_starts), so both sides split words and sentences the same way.
+
+# Words whose full stop doesn't end a sentence ("Dr. Smith").
+ABBREVIATIONS = {"mr", "mrs", "ms", "dr", "st", "jr", "sr", "prof", "vs", "etc"}
+_CLOSERS = {'"', "'", "”", ")", "]", "»"}
+
+
+def _strip_marker(line: str) -> tuple[str, bool]:
+    """A leading list marker: "1." "1)" "-" "*" "•", followed by a space."""
+    t = line.lstrip()
+    digits = len(t) - len(t.lstrip("0123456789"))
+    if digits:
+        rest = t[digits:]
+        for m in (". ", ") "):
+            if rest.startswith(m):
+                return rest[len(m):], True
+    for m in ("- ", "* ", "• "):
+        if t.startswith(m):
+            return t[len(m):], True
+    return line, False
+
+
+def _ends_clause(chars: list[str], i: int, prev: str | None) -> bool:
+    c = chars[i]
+    if c in "。！？":
+        return True
+    if c in ".!?;:…":
+        if c == "." and prev in ABBREVIATIONS:
+            return False
+        nxt = next((n for n in chars[i + 1:] if n not in _CLOSERS), None)
+        return nxt is None or nxt.isspace()
+    return False
+
+
+def _lines(text: str) -> list[str]:
+    """Like Rust's str::lines: split on \\n only, dropping a trailing \\r."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [l[:-1] if l.endswith("\r") else l for l in lines]
+
+
+def _words_with_starts(text: str) -> list[tuple[str, bool]]:
+    out = []
+    for line in _lines(text):
+        line, _ = _strip_marker(line)
+        sentence_start, cur, cur_start = True, "", False
+        chars = ["'" if c in "’‘" else c for c in line]
+        for i, c in enumerate(chars):
+            inner_apostrophe = c == "'" and cur != "" and i + 1 < len(chars) and chars[i + 1].isalnum()
+            if c.isalnum() or inner_apostrophe:
+                if cur == "":
+                    cur_start, sentence_start = sentence_start, False
+                cur += c.lower()
+            else:
+                prev = None
+                if cur:
+                    prev = cur
+                    out.append((cur, cur_start))
+                    cur = ""
+                if _ends_clause(chars, i, prev):
+                    sentence_start = True
+        if cur:
+            out.append((cur, cur_start))
+    return out
 
 # Words a spoken list cue can consist of; dropping only these is allowed.
 LIST_CUE_WORDS = {
@@ -27,49 +89,25 @@ MAX_CORRECTION_DROP = 8
 
 
 def words(text: str) -> list[str]:
-    text = text.replace("’", "'").replace("‘", "'")
-    text = _MARKER.sub(" ", text)
-    return _WORD.findall(text.lower())
-
-
-def _dropped(small: list[str], big: list[str]) -> list[str] | None:
-    """Words removed from `big` to get `small`, or None if `small` isn't `big` with words removed."""
-    out, i = [], 0
-    for w in big:
-        if i < len(small) and small[i] == w:
-            i += 1
-        else:
-            out.append(w)
-    return out if i == len(small) else None
+    """Lowercase words, ignoring punctuation and list markers ("don't" stays one word)."""
+    return [w for w, _ in _words_with_starts(text)]
 
 
 CORRECTION_CUES = [["actually"], ["no"], ["i", "mean"], ["sorry"], ["wait"], ["or", "rather"],
                    ["scratch", "that"], ["make", "it"], ["make", "that"], ["sorry", "i", "meant"], ["no", "i", "meant"]]
 
 
-_LINE_MARKER = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+")
-
-
 def _sentence_starts(text: str) -> list[bool]:
     """For each word of words(text): does it start a sentence (or a line)?"""
-    flags = []
-    for line in text.replace("’", "'").replace("‘", "'").splitlines():
-        line = _LINE_MARKER.sub("", line)
-        start = True
-        for m in re.finditer(_WORD.pattern + r"|[.!?]", line.lower()):
-            if m.group(0) in ".!?":
-                start = True
-            else:
-                flags.append(start)
-                start = False
-    return flags
+    return [s for _, s in _words_with_starts(text)]
 
 
 def _list_item_starts(text: str) -> list[int]:
     starts, n = [], 0
-    for line in text.splitlines():
-        count = len(words(_LINE_MARKER.sub("", line)))
-        if _LINE_MARKER.match(line) and count:
+    for line in _lines(text):
+        rest, marker = _strip_marker(line)
+        count = len(words(rest))
+        if marker and count:
             starts.append(n)
         n += count
     return starts
@@ -143,4 +181,12 @@ if __name__ == "__main__":
     assert not check("I'm sorry, I can't come tonight.", "I can't come tonight.")
     assert not check("The answer is no. We'll decline.", "We'll decline.")
     assert check("First, sunscreen, then a hat, and finally water.", "1. Sunscreen\n2. A hat\n3. Water")
+    assert not check('I said "no." I will appeal.', "I will appeal.")
+    assert not check("I said no。I will appeal。", "I will appeal。")
+    assert not check("I can wait; I have all afternoon.", "I have all afternoon.")
+    assert check("Send it to Dr. Smith, no, I mean Dr. Jones.", "Send it to Dr. Jones.")
+    assert check("Meet at 2.5, actually 3.", "Meet at 3.")
+    assert check("Meet at 2:30, actually 3:00.", "Meet at 3:00.")
+    assert not check("İstanbul", "I stanbul")
+    assert check("Let us meet at 2 actually 3.", "Let us meet at 3.")
     print("guard ok")

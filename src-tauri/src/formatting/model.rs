@@ -115,7 +115,7 @@ pub fn download(url: &str, progress: &mut dyn FnMut(u64, u64), cancel: &AtomicBo
         return Err(e);
     }
     finish_download(&part, &dest, MODEL_BYTES, MODEL_SHA256)?;
-    remove_stale_models(dir);
+    remove_stale_models(dir, std::env::var_os("UTTER_CLEANUP_MODEL").filter(|p| !p.is_empty()).as_deref().map(Path::new));
     Ok(())
 }
 
@@ -123,10 +123,15 @@ pub fn download(url: &str, progress: &mut dyn FnMut(u64, u64), cancel: &AtomicBo
 /// newer version or a file the user put there is left alone.
 const OLDER_MODEL_FILES: &[&str] = &["utter-cleanup-q4_k_m.gguf", "utter-cleanup-v1-q4_k_m.gguf"];
 
-/// Deletes earlier versions of the cleanup model from `dir` (after an update).
-pub fn remove_stale_models(dir: &Path) {
+/// Deletes earlier versions of the cleanup model from `dir` (after an update), except `keep`
+/// (the development override, which may use an old name).
+pub fn remove_stale_models(dir: &Path, keep: Option<&Path>) {
+    let same = |a: &Path, b: &Path| a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y);
     for name in OLDER_MODEL_FILES.iter().filter(|n| **n != MODEL_FILE) {
-        let _ = std::fs::remove_file(dir.join(name));
+        let path = dir.join(name);
+        if !keep.is_some_and(|k| same(k, &path)) {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -193,12 +198,22 @@ mod tests {
         for name in names {
             std::fs::write(dir.join(name), b"x").unwrap();
         }
-        remove_stale_models(&dir);
+        remove_stale_models(&dir, None);
         assert!(dir.join(MODEL_FILE).exists(), "the current model stays");
         assert!(!dir.join("utter-cleanup-q4_k_m.gguf").exists(), "the unversioned v1 name goes");
         assert!(!dir.join("utter-cleanup-v1-q4_k_m.gguf").exists(), "v1 goes");
         assert!(dir.join("utter-cleanup-v9-q4_k_m.gguf").exists(), "a newer version stays");
         assert!(dir.join("utter-cleanup-mine.gguf").exists(), "the user's own file stays");
+    }
+
+    #[test]
+    fn the_development_override_is_never_removed() {
+        let dir = std::env::temp_dir().join(format!("utter-stale-keep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("utter-cleanup-v1-q4_k_m.gguf");
+        std::fs::write(&old, b"x").unwrap();
+        remove_stale_models(&dir, Some(&old));
+        assert!(old.exists());
     }
 
     #[test]

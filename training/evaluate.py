@@ -32,7 +32,7 @@ SYSTEM = "Format this dictation. Add quotation marks, list layout and self-corre
 FORMAT_TIMEOUT_MS = 1500  # the app's limit (src-tauri/src/formatting/client.rs)
 
 
-def ask(port: int, text: str):
+def ask(port: int, text: str, timeout: float = 10):
     """(answer, ms) the way the app asks; the answer is None where the app would not use it (cut
     off at max_tokens, or slower than the app waits)."""
     estimate = len(text) // 3 + 16
@@ -42,12 +42,34 @@ def ask(port: int, text: str):
     }).encode()
     req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", body, {"Content-Type": "application/json"})
     t0 = time.perf_counter()
-    with urllib.request.urlopen(req, timeout=120) as r:
-        choice = json.load(r)["choices"][0]
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            reply = r.read().decode("utf-8")
+    except (OSError, ValueError):  # timeouts, refused connections, bad HTTP: the app falls back too
+        return None, (time.perf_counter() - t0) * 1000
     ms = (time.perf_counter() - t0) * 1000
-    if choice.get("finish_reason") != "stop" or ms > FORMAT_TIMEOUT_MS:
+    if ms > FORMAT_TIMEOUT_MS:
         return None, ms
-    return choice["message"]["content"].replace("<think>", "").replace("</think>", "").strip(), ms
+    return parse_reply(reply), ms
+
+
+def parse_reply(raw: str):
+    """The app's parse_reply (src-tauri/src/formatting/client.rs): drop one <think>...</think>
+    block, None if cut off (a finish_reason other than "stop") or empty."""
+    try:
+        choice = json.loads(raw)["choices"][0]
+        content = choice["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None
+    if not isinstance(content, str):
+        return None
+    a, b = content.find("<think>"), content.find("</think>")
+    if a != -1 and b != -1 and a < b:
+        content = content[:a] + content[b + len("</think>"):]
+    reason = choice.get("finish_reason")
+    if isinstance(reason, str) and reason != "stop":
+        return None
+    return content.strip() or None
 
 
 def norm(s: str) -> str:
@@ -102,18 +124,21 @@ def main():
     models = [(a.split("=")[0], int(a.split("=")[1])) for a in sys.argv[1:] if "=" in a]
     limit = int(sys.argv[sys.argv.index("--limit") + 1]) if "--limit" in sys.argv else 800
     for _, port in models:
-        ask(port, "Warm up.")
+        ask(port, "Warm up.", timeout=120)
     load = lambda name: [json.loads(l) for l in (HERE / "data" / name).open(encoding="utf-8")]
     rows = load("test.jsonl")
     # train.py picks its best checkpoint on 500 of these rows (seed 2); leave them out here.
     picked = list(rows)
     random.Random(2).shuffle(picked)
-    used = {r["input"] for r in picked[:500]}
+    # Noisy and spoken versions of a picked row share its text or its answer, so they go too.
+    used = {r["input"] for r in picked[:500]} | {r["output"] for r in picked[:500]}
+    unused = lambda r: not ({r["input"], r["output"], r.get("tidy")} & used)
     random.Random(3).shuffle(rows)
-    rows = [r for r in rows if r["input"] not in used]
+    rows = [r for r in rows if unused(r)]
     report("held-out topics (not used to pick the checkpoint)", rows[:limit], models)
     if (HERE / "data" / "asr_test.jsonl").exists():
-        report("messy: real Parakeet transcripts of held-out dictations", load("asr_test.jsonl"), models)
+        spoken = [r for r in load("asr_test.jsonl") if unused(r)]
+        report("messy: real Parakeet transcripts of held-out dictations", spoken, models)
     report("hand-written", [{"skill": c, "input": i, "output": o or i} for c, i, o in CASES], models)
     report("real misses", [{"skill": c, "input": i, "output": o or i} for c, i, o in MISSES], models)
     if "--exam" in sys.argv:
