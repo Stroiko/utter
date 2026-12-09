@@ -42,16 +42,36 @@ def _dropped(small: list[str], big: list[str]) -> list[str] | None:
     return out if i == len(small) else None
 
 
+CORRECTION_CUES = [["actually"], ["no"], ["i", "mean"], ["sorry"], ["wait"], ["or", "rather"],
+                   ["scratch", "that"], ["make", "it"], ["make", "that"]]
+
+
+def _is_list(text: str) -> bool:
+    return len(_MARKER.findall(text)) >= 2
+
+
+def _is_correction(wi: list[str], wo: list[str]) -> bool:
+    """One run of at most 8 words ending in a correction cue (with something before the cue) was cut."""
+    gone = len(wi) - len(wo)
+    if not 0 < gone <= MAX_CORRECTION_DROP:
+        return False
+    for start in range(len(wi) - gone + 1):
+        run = wi[start:start + gone]
+        if wi[:start] + wi[start + gone:] == wo and any(len(run) > len(c) and run[-len(c):] == c for c in CORRECTION_CUES):
+            return True
+    return False
+
+
 def check(inp: str, out: str) -> bool:
+    """Same rules as Utter's Rust check (src-tauri/src/formatting/guard.rs)."""
     wi, wo = words(inp), words(out)
     if wi == wo:
         return True
-    dropped = _dropped(wo, wi)
-    if not dropped:
-        return False
-    if all(w in LIST_CUE_WORDS for w in dropped):
-        return True
-    return bool(CORRECTION_CUE.search(inp)) and len(dropped) <= MAX_CORRECTION_DROP
+    if _is_list(out):
+        dropped = _dropped(wo, wi)
+        if dropped and all(w in LIST_CUE_WORDS for w in dropped):
+            return True
+    return _is_correction(wi, wo)
 
 
 if __name__ == "__main__":
@@ -61,4 +81,9 @@ if __name__ == "__main__":
     assert check("Item one is eggs, item two is milk, item three is bread.", "1. Eggs\n2. Milk\n3. Bread")
     assert not check("We need eggs and milk.", "We need eggs, milk and bread.")
     assert not check("My manager told me take the day off.", "My manager told me to take the day off.")
+    assert not check("We need eggs and milk.", "We need eggs milk.")
+    assert not check("I have no idea why the build failed today.", "I have no idea.")
+    assert not check("Actually, the build failed today.", "The build failed today.")
+    assert check("The file is in the docs folder, wait, the assets folder.", "The file is in the assets folder.")
+    assert check("Call me at noon, or actually make it one.", "Call me at one.")
     print("guard ok")
