@@ -343,7 +343,7 @@ fn plain_blocks(blocks: &[Block], depth: usize) -> Vec<String> {
     lines
 }
 
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
