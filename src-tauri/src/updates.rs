@@ -229,8 +229,10 @@ pub struct CheckedInstaller {
 impl CheckedInstaller {
     /// Starts the installer. The path comes from the open handle (Windows' final path, with any
     /// links or junctions already resolved), so it names the very file that was checked.
+    /// If Windows can't say where the checked file is, nothing runs: the download path might no
+    /// longer lead to it.
     pub fn launch(self, args: &[&str]) -> anyhow::Result<()> {
-        let path = final_path(&self.lock).unwrap_or(self.path);
+        let path = final_path(&self.lock).ok_or_else(|| anyhow::anyhow!("couldn't confirm where the checked installer is"))?;
         std::process::Command::new(path).args(args).spawn()?;
         drop(self.lock);
         Ok(())
@@ -243,8 +245,16 @@ fn final_path(file: &std::fs::File) -> Option<PathBuf> {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED};
     let mut buf = vec![0u16; 1024];
-    // SAFETY: a valid, open file handle and a buffer of the stated length.
-    let n = unsafe { GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut buf, FILE_NAME_NORMALIZED) } as usize;
+    let n = loop {
+        // SAFETY: a valid, open file handle and a buffer of the stated length.
+        let n = unsafe { GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut buf, FILE_NAME_NORMALIZED) } as usize;
+        // Too small: `n` is the length needed, terminator included. Grow once and ask again.
+        if n >= buf.len() && n <= 32_768 && buf.len() < n {
+            buf = vec![0u16; n];
+            continue;
+        }
+        break n;
+    };
     if n == 0 || n >= buf.len() {
         return None;
     }
@@ -324,7 +334,28 @@ pub fn clean_old_downloads() {
         return; // that download is in use
     }
     if let Some(base) = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Utter").join("updates")) {
-        let _ = std::fs::remove_dir_all(base);
+        clean_downloads_in(&base);
+    }
+}
+
+/// Deletes only what `download` makes: a folder named by 16 hex digits holding "*-setup.exe"
+/// files. Anything else in there (someone's own files) stays, and a folder with it stays too.
+fn clean_downloads_in(base: &Path) {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    for dir in entries.flatten().map(|e| e.path()) {
+        let ours = dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.len() == 16 && n.chars().all(|c| c.is_ascii_hexdigit()));
+        if !ours || !dir.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            let installer = file.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with("-setup.exe"));
+            if installer && file.is_file() {
+                let _ = std::fs::remove_file(&file);
+            }
+        }
+        let _ = std::fs::remove_dir(&dir); // only if now empty
     }
 }
 
@@ -447,6 +478,26 @@ mod tests {
         assert!(!found.to_string_lossy().starts_with(r"\\?\"));
         drop(file);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleaning_removes_only_old_installers() {
+        let base = std::env::temp_dir().join(format!("utter-update-clean-{}", std::process::id()));
+        let ours = base.join("0123456789abcdef");
+        let mixed = base.join("fedcba9876543210");
+        let other = base.join("my-profile");
+        for d in [&ours, &mixed, &other] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(ours.join("Utter_0.2.0_x64-setup.exe"), b"x").unwrap();
+        std::fs::write(mixed.join("Utter_0.2.0_x64-setup.exe"), b"x").unwrap();
+        std::fs::write(mixed.join("utter.db"), b"keep").unwrap();
+        std::fs::write(other.join("utter.db"), b"keep").unwrap();
+        clean_downloads_in(&base);
+        assert!(!ours.exists(), "an old download goes");
+        assert!(mixed.join("utter.db").exists() && !mixed.join("Utter_0.2.0_x64-setup.exe").exists());
+        assert!(other.join("utter.db").exists(), "anything else stays");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
