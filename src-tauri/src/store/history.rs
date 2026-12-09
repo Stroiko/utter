@@ -111,6 +111,15 @@ impl Store {
         Ok(self.conn().query_row(&format!("SELECT {COLUMNS} FROM dictations WHERE id = ?1"), params![id], entry).optional()?)
     }
 
+    /// What was said for a dictation where a snippet fired (`None` for any other dictation).
+    pub fn spoken(&self, id: i64) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row("SELECT spoken FROM dictations WHERE id = ?1", params![id], |r| r.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten())
+    }
+
     /// Removes the row. Returns its audio file name (if any) so the caller can delete the file.
     pub fn delete_dictation(&self, id: i64) -> anyhow::Result<Option<String>> {
         let file = self.audio_file(id)?;
@@ -313,6 +322,16 @@ mod tests {
 
     fn add_snippet(s: &Store, at: i64, text: &str, spoken: &str) -> i64 {
         s.add_dictation(&NewDictation { created_at: at, text, app: None, audio_ms: 1000, asr_ms: 50, pasted: true, spoken: Some(spoken) }).unwrap()
+    }
+
+    #[test]
+    fn spoken_is_kept_only_for_snippet_dictations() {
+        let s = Store::open_in_memory().unwrap();
+        let snippet = add_snippet(&s, 1, "me@example.com", "My email.");
+        let plain = add(&s, 2, "Hello there.");
+        assert_eq!(s.spoken(snippet).unwrap(), Some("My email.".to_string()));
+        assert_eq!(s.spoken(plain).unwrap(), None);
+        assert_eq!(s.spoken(999).unwrap(), None);
     }
 
     #[test]
