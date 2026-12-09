@@ -93,20 +93,22 @@ fn list_item_starts(text: &str) -> Vec<usize> {
 /// item ("item two is milk" -> "2. Milk"), never inside one ("buy two cartons").
 fn is_spoken_list(input: &[String], output: &[String], output_text: &str) -> bool {
     let starts = list_item_starts(output_text);
-    if starts.len() < 2 {
+    if starts.len() < 2 || input.len() <= output.len() {
         return false;
     }
-    let (mut i, mut dropped_any) = (0, false);
-    for w in input {
-        if i < output.len() && output[i] == *w {
-            i += 1;
-        } else if LIST_CUE_WORDS.contains(&w.as_str()) && starts.contains(&i) {
-            dropped_any = true;
-        } else {
-            return false;
+    // Try every way of pairing the words up ("Third, third party" can drop either "third"), with a
+    // table so it stays fast: can[i][j] = input[i..] can become output[j..].
+    let (n, m) = (input.len(), output.len());
+    let mut can = vec![vec![false; m + 1]; n + 1];
+    can[n][m] = true;
+    for i in (0..n).rev() {
+        for j in (0..=m).rev() {
+            let keep = j < m && input[i] == output[j] && can[i + 1][j + 1];
+            let drop = LIST_CUE_WORDS.contains(&input[i].as_str()) && starts.contains(&j) && can[i + 1][j];
+            can[i][j] = keep || drop;
         }
     }
-    i == output.len() && dropped_any
+    can[0][0]
 }
 
 /// One run of at most `MAX_CORRECTION_DROP` words, ending in a correction cue, was cut from the
@@ -198,6 +200,15 @@ mod tests {
         ));
         assert!(!check("Step one is check the oven is off. Step two is leave.", "1. Check the oven off\n2. Leave"));
         assert!(check("First, sunscreen, then a hat, and finally water.", "1. Sunscreen\n2. A hat\n3. Water"));
+        // An item that itself starts with a list word.
+        assert!(check(
+            "First, missing docs. Second, server downtime. Third, third party delay.",
+            "1. Missing docs\n2. Server downtime\n3. Third party delay"
+        ));
+        assert!(check(
+            "Item one is fast breaks, item two is defence, item three is three-point shots.",
+            "1. Fast breaks\n2. Defence\n3. Three-point shots"
+        ));
     }
 
     #[test]
