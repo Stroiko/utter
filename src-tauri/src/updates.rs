@@ -222,7 +222,6 @@ fn no_checksum() -> anyhow::Error {
 /// change, rename or delete it, so what runs is what was checked. Keep it until the installer has
 /// started.
 pub struct CheckedInstaller {
-    path: PathBuf,
     lock: std::fs::File,
 }
 
@@ -320,7 +319,7 @@ pub fn download(installer: &Installer) -> anyhow::Result<CheckedInstaller> {
         drop(file);
         let mut lock = open_locked(&path)?;
         verify(&mut lock, installer)?;
-        Ok(CheckedInstaller { path: path.clone(), lock })
+        Ok(CheckedInstaller { lock })
     })();
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&dir);
