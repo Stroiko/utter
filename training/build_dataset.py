@@ -229,6 +229,7 @@ def main():
     rng = random.Random(7)
     noise_rng = random.Random(9)
     phrase_rng = random.Random(10)
+    half_rng = random.Random(12)
     rows = [json.loads(l) for l in (DATA / "raw.jsonl").open(encoding="utf-8")]
     # Round 3: quoting regenerated under Rule A, plus names that stay unquoted.
     if (DATA / "raw_r3.jsonl").exists():
@@ -262,6 +263,10 @@ def main():
             s = told_sentence(r["text"])
             pairs = [p for p in [speech_pair(s)] if p] if s else []
         elif skill in ("mention", "mention_v2"):
+            # v2 round 2: half of the targeted sentences; all of them made "set ... to" and
+            # "search for" too strong a trigger (numbers and function names got quoted).
+            if skill == "mention_v2" and half_rng.random() < 0.5:
+                continue
             skill = "mention"
             pairs = [p for p in [mention_pair(t)] if p]
         elif skill == "speech":
@@ -300,6 +305,15 @@ def main():
     asr = DATA / "asr_train.jsonl"
     if asr.exists():
         rows = [json.loads(l) for l in asr.open(encoding="utf-8")]
+        # Edits only where Parakeet's punctuation can differ inside the formatting (lists, quoted
+        # items), and with the same ending as the answer: otherwise the pair teaches tidying.
+        def usable(r):
+            if r["skill"] == "same" or r["skill"] in ("list", "list_articles"):
+                return True
+            if r["skill"] in ("mention", "list_options"):
+                return r["input"][-1:] == r["output"][-1:]
+            return False
+        rows = [r for r in rows if usable(r)]
         out["train"] += rows
         made["asr transcripts"] = len(rows)
     for split, items in out.items():

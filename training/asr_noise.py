@@ -47,24 +47,38 @@ def pause_comma(text: str, rng: random.Random):
     return text[:i] + "," + text[i:]
 
 
+def drop_item_commas(target: str, rng: random.Random, p: float):
+    """The dictated input with some commas between quoted items dropped: built from the target
+    ('"is", "is not"' -> 'is is not'), so only the commas that formatting puts back can go."""
+    out = re.sub(r'",(?= (?:and |or )?")',lambda m: '"' if rng.random() < p else '",', target)
+    return out.replace('"', "") if out != target else None
+
+
 def noisy(skill: str, inp: str, target: str, rng: random.Random):
-    """A noisy (input, target) copy of a pair, or None when no noise applies."""
+    """A noisy (input, target) copy of a pair, or None when no noise applies.
+
+    Edits only get noise where the formatting happens (the comma before quoted items, commas
+    between items, a spoken list), so the model learns to format messy input without learning to
+    tidy punctuation elsewhere. Unchanged examples get noise anywhere, on both sides."""
     if "\n" in inp:
         return None
     same = inp == target
     roll = rng.random()
-    if not same and skill in ("mention", "list_options") and roll < 0.5:
-        new = cue_comma(inp, target)
-        if new and rng.random() < 0.3:
-            new = drop_commas(new, rng, 0.3) or new
-    elif roll < 0.75:
-        # Mentioned words lose only some commas (with none, even a person can't tell where items split).
-        new = drop_commas(inp, rng, 0.3 if skill in ("mention", "list_options") else 0.6)
+    if same:
+        if roll < 0.4:
+            new = drop_commas(inp, rng, 0.6)
+        elif roll < 0.7:
+            new = pause_comma(inp, rng)
+        else:  # casual dictation often has no final full stop
+            new = inp[:-1] if inp[-1:] == "." and inp.count(".") == 1 else None
+        return (new, new) if new and new != inp else None
+    if skill in ("mention", "list_options"):
+        new = cue_comma(inp, target) if roll < 0.5 else drop_item_commas(target, rng, 0.4)
+    elif skill in ("list", "list_articles"):  # every comma in a spoken list is formatting
+        new = drop_commas(inp, rng, 0.6)
     else:
-        new = pause_comma(inp, rng)
-    if not new or new == inp:
         return None
-    return (new, new) if same else (new, target)
+    return (new, target) if new and new != inp else None
 
 
 def _self_test():
@@ -78,6 +92,8 @@ def _self_test():
     assert drop_commas("no commas", rng, 1.0) is None
     s = pause_comma("We should move the meeting to Thursday.", random.Random(2))
     assert s and s.count(",") == 1 and s.replace(",", "") == "We should move the meeting to Thursday."
+    assert drop_item_commas(tgt, random.Random(0), 1.0) == "It contains is is not contains and starts with."
+    assert noisy("speech", "She said hi.", 'She said, "Hi."', rng) is None  # no noise outside formatting
     # Unchanged examples keep input == target; edits keep the clean target.
     for seed in range(200):
         r = random.Random(seed)
