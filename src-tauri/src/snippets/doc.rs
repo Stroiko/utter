@@ -265,15 +265,42 @@ fn bare(s: &str) -> &str {
     s.strip_suffix('/').unwrap_or(s)
 }
 
-fn inline_plain(inlines: &[Inline]) -> String {
-    let mut out = String::new();
+/// One piece of inline content: a hard break, or consecutive text nodes sharing the same link
+/// (or no link). TipTap splits a link into several nodes where other marks change inside it.
+enum Run<'a> {
+    Break,
+    Text { href: Option<&'a str>, parts: Vec<(&'a str, &'a [Mark])> },
+}
+
+fn runs(inlines: &[Inline]) -> Vec<Run<'_>> {
+    let mut out: Vec<Run> = Vec::new();
     for inline in inlines {
         match inline {
-            Inline::HardBreak => out.push('\n'),
+            Inline::HardBreak => out.push(Run::Break),
             Inline::Text { text, marks } => {
-                out.push_str(text);
-                if let Some(url) = link_of(marks) {
-                    if bare(text) != bare(url) {
+                let href = link_of(marks);
+                match out.last_mut() {
+                    Some(Run::Text { href: h, parts }) if href.is_some() && *h == href => {
+                        parts.push((text, marks))
+                    }
+                    _ => out.push(Run::Text { href, parts: vec![(text, marks)] }),
+                }
+            }
+        }
+    }
+    out
+}
+
+fn inline_plain(inlines: &[Inline]) -> String {
+    let mut out = String::new();
+    for run in runs(inlines) {
+        match run {
+            Run::Break => out.push('\n'),
+            Run::Text { href, parts } => {
+                let text: String = parts.iter().map(|(t, _)| *t).collect();
+                out.push_str(&text);
+                if let Some(url) = href {
+                    if bare(&text) != bare(url) {
                         out.push_str(&format!(" ({url})"));
                     }
                 }
@@ -296,19 +323,19 @@ fn plain_blocks(blocks: &[Block], depth: usize) -> Vec<String> {
                 let ordered = matches!(block, Block::OrderedList { .. });
                 for (n, item) in content.iter().enumerate() {
                     let marker = if ordered { format!("{}. ", n + 1) } else { "- ".to_string() };
-                    let mut rest = item.content.iter();
-                    let mut first = true;
-                    if let Some(Block::Paragraph { content }) = item.content.first() {
-                        let text = inline_plain(content).replace('\n', &format!("\n{pad}  "));
-                        lines.push(format!("{pad}{marker}{text}"));
-                        rest.next();
-                        first = false;
+                    let (head, rest) = match item.content.split_first() {
+                        Some((Block::Paragraph { content }, rest)) => {
+                            let text = inline_plain(content).replace('\n', &format!("\n{pad}  "));
+                            (Some(format!("{pad}{marker}{text}")), rest)
+                        }
+                        _ => (None, item.content.as_slice()),
+                    };
+                    match head {
+                        Some(line) => lines.push(line),
+                        None if rest.is_empty() => lines.push(format!("{pad}{marker}")),
+                        None => {}
                     }
-                    let rest: Vec<Block> = rest.cloned().collect();
-                    if first && rest.is_empty() {
-                        lines.push(format!("{pad}{marker}"));
-                    }
-                    lines.extend(plain_blocks(&rest, depth + 1));
+                    lines.extend(plain_blocks(rest, depth + 1));
                 }
             }
         }
@@ -322,18 +349,22 @@ fn escape(s: &str) -> String {
 
 fn inline_html(inlines: &[Inline]) -> String {
     let mut out = String::new();
-    for inline in inlines {
-        match inline {
-            Inline::HardBreak => out.push_str("<br>"),
-            Inline::Text { text, marks } => {
-                let mut html = escape(text);
-                if marks.contains(&Mark::Italic) {
-                    html = format!("<em>{html}</em>");
+    for run in runs(inlines) {
+        match run {
+            Run::Break => out.push_str("<br>"),
+            Run::Text { href, parts } => {
+                let mut html = String::new();
+                for (text, marks) in parts {
+                    let mut piece = escape(text);
+                    if marks.contains(&Mark::Italic) {
+                        piece = format!("<em>{piece}</em>");
+                    }
+                    if marks.contains(&Mark::Bold) {
+                        piece = format!("<strong>{piece}</strong>");
+                    }
+                    html.push_str(&piece);
                 }
-                if marks.contains(&Mark::Bold) {
-                    html = format!("<strong>{html}</strong>");
-                }
-                if let Some(url) = link_of(marks) {
+                if let Some(url) = href {
                     html = format!("<a href=\"{}\">{html}</a>", escape(url));
                 }
                 out.push_str(&html);
@@ -450,6 +481,27 @@ mod tests {
         );
         assert_eq!(d.plain(), "example.com");
         assert_eq!(d.html(), r#"<a href="https://example.com/">example.com</a>"#);
+    }
+
+    #[test]
+    fn partly_bold_link_is_one_group() {
+        let d = doc(
+            r#"{"type":"doc","content":[{"type":"paragraph","content":[
+  {"type":"text","text":"Click ","marks":[{"type":"link","attrs":{"href":"https://x.co"}}]},
+  {"type":"text","text":"here","marks":[{"type":"link","attrs":{"href":"https://x.co"}},{"type":"bold"}]}]}]}"#,
+        );
+        assert_eq!(d.plain(), "Click here (https://x.co)");
+        assert_eq!(d.html(), r#"<a href="https://x.co">Click <strong>here</strong></a>"#);
+    }
+
+    #[test]
+    fn partly_bold_link_equal_to_url_is_not_repeated() {
+        let d = doc(
+            r#"{"type":"doc","content":[{"type":"paragraph","content":[
+  {"type":"text","text":"exam","marks":[{"type":"link","attrs":{"href":"https://example.com"}}]},
+  {"type":"text","text":"ple.com","marks":[{"type":"link","attrs":{"href":"https://example.com"}},{"type":"bold"}]}]}]}"#,
+        );
+        assert_eq!(d.plain(), "example.com");
     }
 
     #[test]
