@@ -523,3 +523,26 @@ mod tests {
         assert!(!view.formatted);
     }
 }
+
+// ---- Start with Windows ----
+
+/// Is Utter set to start when the user signs in to Windows? Read from Windows, not a saved copy.
+#[tauri::command]
+pub fn autostart_get() -> Result<bool, String> {
+    crate::autostart::is_on(&crate::autostart::RunKey).map_err(err)
+}
+
+/// Dev builds and test copies refuse, so no exe in `target/` or a temp folder starts at sign-in.
+#[tauri::command]
+pub fn autostart_set(on: bool) -> Result<bool, String> {
+    if !crate::autostart::installed() {
+        return Err("Start with Windows works only in the installed app, not a dev build or test copy.".into());
+    }
+    crate::autostart::set(&crate::autostart::RunKey, on).map_err(err)
+}
+
+/// Did Windows start Utter at sign-in? The window then opens minimized.
+#[tauri::command]
+pub fn launched_at_login(login: State<crate::autostart::LoginLaunch>) -> bool {
+    login.0
+}

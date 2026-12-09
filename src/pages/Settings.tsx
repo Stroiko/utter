@@ -2,16 +2,21 @@ import { useEffect, useState } from "react";
 import { Appearance } from "../components/Appearance";
 import { Shortcuts } from "../components/Shortcuts";
 import { Formatting } from "../components/Formatting";
-import { mics as micApi, settings as api, type Mics, type Settings as SettingsData } from "../lib/api";
+import { autostart as autostartApi, mics as micApi, settings as api, type Mics, type Settings as SettingsData } from "../lib/api";
 
 export function Settings() {
   const [settings, setSettings] = useState<SettingsData | null>(null);
   const [confirmOff, setConfirmOff] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mics, setMics] = useState<Mics | null>(null);
+  const [startWithWindows, setStartWithWindowsState] = useState<boolean | null>(null);
 
   useEffect(() => {
     api.get().then(setSettings).catch((e) => setError(String(e)));
+    autostartApi
+      .get()
+      .then(setStartWithWindowsState)
+      .catch((e) => setError(String(e)));
     // If listing fails, still offer "Windows default" so the user can always go back to it.
     micApi
       .list()
@@ -44,6 +49,15 @@ export function Settings() {
     try {
       setSettings(await api.setSaveAudio(on));
       setConfirmOff(false);
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function setStartWithWindows(on: boolean) {
+    try {
+      setStartWithWindowsState(await autostartApi.set(on));
       setError(null);
     } catch (e) {
       setError(String(e));
@@ -145,6 +159,28 @@ export function Settings() {
         </button>
       </div>
 
+      <h2 className="settings-section">Startup</h2>
+      <div className="setting">
+        <div>
+          <label htmlFor="start-with-windows" className="setting-name">
+            Start with Windows
+          </label>
+          <p className="setting-help">
+            Utter opens minimized when you sign in, so dictation is ready without opening it yourself.
+          </p>
+        </div>
+        <button
+          id="start-with-windows"
+          role="switch"
+          aria-checked={startWithWindows ?? false}
+          className="switch"
+          disabled={startWithWindows === null}
+          onClick={() => startWithWindows !== null && setStartWithWindows(!startWithWindows)}
+        >
+          <span className="switch-knob" />
+        </button>
+      </div>
+
       <h2 className="settings-section">Privacy</h2>
       <div className="setting">
         <div>
@@ -204,8 +240,6 @@ export function Settings() {
           {error}
         </p>
       )}
-
-      <p className="coming">Start with Windows is coming in a later build.</p>
     </section>
   );
 }

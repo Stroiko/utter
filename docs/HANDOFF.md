@@ -79,7 +79,7 @@ Notetaker, Insights page, Voice Profile reports, Invite team, free-month promo, 
    casual, Outlook → formal). Only applies when AI cleanup is on.
 9. **Settings**: hotkeys, microphone, cleanup level and backend, API key (stored with Windows Credential
    Manager, not plain text), start with Windows, sounds on/off.
-10. **Installer**: a Tauri-built `.exe`/`.msi`. Small idle RAM: measure it, because it goes in the video.
+10. **Installer**: a Tauri-built setup `.exe` (NSIS only: an MSI uninstall would leave the Start with Windows entry behind). Small idle RAM: measure it, because it goes in the video.
 
 ### v2 (after the video ships)
 - **Command Mode**: select text, hold a hotkey, say "make this shorter". It's paid-only in Wispr, so it's
