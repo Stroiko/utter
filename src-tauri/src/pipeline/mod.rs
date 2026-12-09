@@ -218,19 +218,25 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             return None;
         }
         let released = Instant::now();
+        log::debug!("step: key released");
         self.set_state(State::Transcribing);
+        log::debug!("step: state shown");
         let result = self.finish(released, &target);
+        log::debug!("step: finished");
         self.set_state(State::Idle);
+        log::debug!("step: idle shown");
         result
     }
 
     fn finish(&mut self, released: Instant, target: &Target) -> Option<DictationResult> {
         let samples = self.recorder.stop().map_err(|e| log::error!("stop recording: {e:#}")).ok()?;
         let audio_ms = samples.len() as u64 * 1000 / 16_000;
+        log::debug!("step: recording stopped");
         let asr_start = Instant::now();
         let vocabulary = self.vocabulary.as_mut().map(|f| f()).unwrap_or_default();
         let text = self.transcriber.transcribe(&samples, &vocabulary).map_err(|e| log::error!("transcribe: {e:#}")).ok()?;
         let asr_ms = asr_start.elapsed().as_millis() as u64;
+        log::debug!("step: transcribed");
         let text = text.trim().to_string();
         // Terminals are left alone (no filler removal, no Style): a command must reach the shell
         // exactly as said ("cd er").
@@ -243,17 +249,21 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             log::info!("empty transcript ({audio_ms} ms of audio); nothing pasted");
             return None;
         }
+        log::debug!("step: cleaned");
         let (text, formatted) = self.format(text, target);
+        log::debug!("step: formatted");
         let text = match self.styler.as_mut() {
             Some(style) if !terminal => style(&text, target),
             _ => text,
         };
+        log::debug!("step: styled");
         // Snippets expand last, so smart formatting and Style never rewrite the saved text.
         let snippets = self.snippets.as_mut().map(|f| f()).unwrap_or_default();
         let (payload, spoken) = match expand(&text, &snippets) {
             Some(e) => (Payload { plain: e.plain, html: e.html }, Some(text)),
             None => (Payload::plain(text), None),
         };
+        log::debug!("step: snippets applied");
         let outcome = self.paster.paste(&payload, target).map_err(|e| log::error!("paste: {e:#}")).ok()?;
         Some(DictationResult {
             text: payload.plain,

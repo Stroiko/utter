@@ -358,7 +358,7 @@ function startApp({ port, currentWav, dataDir, webviewDir }) {
     ...process.env,
     UTTER_DATA_DIR: dataDir,
     UTTER_TEST_AUDIO: currentWav,
-    RUST_LOG: "info",
+    RUST_LOG: "info,utter_lib=debug,transcribe_cpp=error",
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
     // Its own WebView2 profile: WebView2 refuses to start a second browser process on a profile
     // already in use (by the installed Utter) with different browser arguments.

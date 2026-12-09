@@ -304,7 +304,9 @@ fn dictation_loop(
             ),
             ChordOutput::PttAbort => dictation.on_abort(),
             ChordOutput::PttUp => {
-                if let Some(r) = dictation.on_ptt_up() {
+                let result = dictation.on_ptt_up();
+                log::debug!("step: dictation returned ({})", if result.is_some() { "a result" } else { "nothing" });
+                if let Some(r) = result {
                     log::info!(
                         "dictated {} chars | audio {} ms | asr {} ms | release->paste {} ms | {:?} | formatting {:?}",
                         r.text.chars().count(),
