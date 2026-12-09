@@ -1533,3 +1533,91 @@ body.indicator-body #root {
 .formatting-credits {
   margin-top: 6px;
 }
+
+/* Style */
+
+.style-page {
+  max-width: 760px;
+}
+
+.style-page .ins-tabs {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.style-where {
+  margin-bottom: 16px;
+  color: var(--muted);
+}
+
+.style-where p {
+  margin: 0;
+}
+
+.style-apps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.style-apps li {
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--step--1);
+}
+
+.style-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 12px;
+}
+
+.style-card {
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  gap: 4px;
+  align-items: start;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.style-card:hover {
+  border-color: var(--muted);
+}
+
+.style-card[aria-checked="true"] {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px var(--focus);
+}
+
+.style-name {
+  font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  font-size: var(--step-1);
+  font-weight: 650;
+}
+
+.style-rule {
+  color: var(--muted);
+  font-size: var(--step--1);
+}
+
+.style-bubble {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 12px 12px 12px 4px;
+  background: var(--honey-soft);
+  color: var(--honey-soft-text);
+  font-size: var(--step--1);
+  line-height: 1.45;
+}

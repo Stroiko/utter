@@ -11,6 +11,7 @@ const MIC_DEVICE_NAME: &str = "mic_device_name";
 const SHOW_INDICATOR: &str = "show_indicator";
 const THEME: &str = "theme";
 const SMART_FORMATTING: &str = "smart_formatting";
+const STYLES: &str = "styles";
 
 impl Store {
     fn setting(&self, key: &str) -> anyhow::Result<Option<String>> {
@@ -98,6 +99,20 @@ impl Store {
     pub fn set_theme(&self, theme: &crate::theme::Theme) -> anyhow::Result<()> {
         self.set_setting(THEME, &serde_json::to_string(theme)?)
     }
+
+    /// The tone for each kind of app. Formal everywhere if none was chosen or what's stored can't be read.
+    pub fn styles(&self) -> crate::style::Styles {
+        self.setting(STYLES)
+            .ok()
+            .flatten()
+            .and_then(|json| serde_json::from_str::<crate::style::Styles>(&json).ok())
+            .map(crate::style::Styles::sanitized)
+            .unwrap_or_default()
+    }
+
+    pub fn set_styles(&self, styles: &crate::style::Styles) -> anyhow::Result<()> {
+        self.set_setting(STYLES, &serde_json::to_string(styles)?)
+    }
 }
 
 #[cfg(test)]
@@ -168,6 +183,27 @@ mod tests {
         assert_eq!(s.theme(), crate::theme::Theme::default());
         s.set_setting("theme", r##"{"kind":"custom","primary":"#fff","secondary":"#000000","tertiary":null}"##).unwrap();
         assert_eq!(s.theme(), crate::theme::Theme::default(), "valid JSON, bad colour");
+    }
+
+    #[test]
+    fn styles_default_to_formal_and_roundtrip() {
+        use crate::style::{Styles, Tone};
+        let s = Store::open_in_memory().unwrap();
+        assert_eq!(s.styles(), Styles::default());
+        let chosen = Styles { personal: Tone::VeryCasual, work: Tone::Casual, email: Tone::Formal, other: Tone::Excited };
+        s.set_styles(&chosen).unwrap();
+        assert_eq!(s.styles(), chosen);
+    }
+
+    #[test]
+    fn garbled_stored_styles_fall_back_to_formal() {
+        use crate::style::{Styles, Tone};
+        let s = Store::open_in_memory().unwrap();
+        s.set_setting("styles", "{not json").unwrap();
+        assert_eq!(s.styles(), Styles::default());
+        s.set_setting("styles", r#"{"personal":"casual","work":"very_casual","email":"formal","other":"formal"}"#).unwrap();
+        assert_eq!(s.styles().work, Tone::Formal, "very casual is personal-only");
+        assert_eq!(s.styles().personal, Tone::Casual);
     }
 
     #[test]

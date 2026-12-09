@@ -279,3 +279,20 @@ pub fn formatting_remove(fm: Formatting) -> crate::formatting::manager::Formatti
     fm.inner().remove_model();
     fm.status()
 }
+
+// ---- Style ----
+
+#[tauri::command]
+pub fn style_get(db: Db) -> crate::style::Styles {
+    db.styles()
+}
+
+/// Sets the tone for one kind of app. Applies from the next dictation.
+#[tauri::command]
+pub fn style_set(db: Db, category: crate::style::Category, tone: crate::style::Tone) -> Result<crate::style::Styles, String> {
+    let mut styles = db.styles();
+    styles.set(category, tone).map_err(err)?;
+    db.set_styles(&styles).map_err(err)?;
+    log::info!("style: {category:?} set to {tone:?}");
+    Ok(styles)
+}

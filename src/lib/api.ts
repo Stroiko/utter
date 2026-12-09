@@ -252,3 +252,16 @@ export const formatting = {
 export function onFormattingStatus(handler: (s: FormattingStatus) => void): Promise<UnlistenFn> {
   return listen<FormattingStatus>("utter://formatting", (e) => handler(e.payload));
 }
+
+/** The kind of app the text goes into. */
+export type StyleCategory = "personal" | "work" | "email" | "other";
+
+/** very_casual is only allowed for personal. */
+export type Tone = "formal" | "casual" | "very_casual" | "excited";
+
+export type Styles = Record<StyleCategory, Tone>;
+
+export const style = {
+  get: () => invoke<Styles>("style_get"),
+  set: (category: StyleCategory, tone: Tone) => invoke<Styles>("style_set", { category, tone }),
+};

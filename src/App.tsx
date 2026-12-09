@@ -6,6 +6,7 @@ import { Home } from "./pages/Home";
 import { Insights } from "./pages/Insights";
 import { Placeholder } from "./pages/Placeholder";
 import { Settings } from "./pages/Settings";
+import { Style } from "./pages/Style";
 import { TestingDialog } from "./components/TestingDialog";
 import { TitleBar } from "./components/TitleBar";
 import { appErrors, onAppError, type AppError, type HistoryEntry } from "./lib/api";
@@ -15,9 +16,8 @@ const ERROR_HEADLINE: Record<AppError["kind"], string> = {
   storage: "Your dictionary and history aren't being saved.",
 };
 
-const PLACEHOLDERS: Record<Exclude<PageId, "dictionary" | "home" | "insights" | "settings">, { title: string; note: string }> = {
+const PLACEHOLDERS: Record<Exclude<PageId, "dictionary" | "home" | "insights" | "settings" | "style">, { title: string; note: string }> = {
   snippets: { title: "Snippets", note: "Say a short phrase, get saved text. Coming in a later build." },
-  style: { title: "Style", note: "Casual in chat, formal in email. Coming in a later build." },
 };
 
 export default function App() {
@@ -56,6 +56,8 @@ export default function App() {
             <Insights />
           ) : page === "dictionary" ? (
             <Dictionary />
+          ) : page === "style" ? (
+            <Style />
           ) : page === "settings" ? (
             <Settings />
           ) : (
