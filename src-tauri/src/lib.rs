@@ -267,10 +267,6 @@ fn dictation_loop(
     let mut last_purge = Instant::now();
     purge(&app, &store, &audio_dir);
 
-    // The last formatted dictation of this run and its history id, so Paste last transcript can
-    // keep the formatting. Never saved to disk.
-    let mut last_rich: Option<(i64, paste::Payload)> = None;
-
     loop {
         let item = match work.recv_timeout(Duration::from_secs(1)) {
             Ok(item) => item,
@@ -322,15 +318,11 @@ fn dictation_loop(
                         copy_card::show(&app, &r.text, reason);
                     }
                     let entry = record_history(&app, &store, &audio_dir, &r);
-                    last_rich = match (&entry, &r.html) {
-                        (Some(e), Some(html)) => Some((e.id, paste::Payload { plain: r.text.clone(), html: Some(html.clone()) })),
-                        _ => None,
-                    };
                     watch_for_corrections(&watcher, entry.as_ref(), r);
                 }
             }
             ChordOutput::LockHandsFree => {}
-            ChordOutput::PasteLast => paste_last(&app, &store, &mut dictation, last_rich.as_ref(), event.foreground),
+            ChordOutput::PasteLast => paste_last(&app, &store, &mut dictation, event.foreground),
             ChordOutput::InjectMaskKey | ChordOutput::CaptureUpdate(_) | ChordOutput::CaptureDone(_) | ChordOutput::CaptureCancelled => {}
         }
     }
@@ -353,12 +345,11 @@ fn dictionary_words(store: &Store) -> Vec<String> {
 }
 
 /// Paste last transcript: the most recent dictation again (the user's fixed version if they edited
-/// it), into the app in front, with a snippet's formatting if that dictation is from this run. No text box there: the copy card.
+/// it), into the app in front, with a snippet's formatting if the snippet is still the same. No text box there: the copy card.
 fn paste_last<R: audio::Recorder, T: asr::Transcriber, P: paste::Paster>(
     app: &AppHandle,
     store: &Store,
     dictation: &mut Dictation<R, T, P>,
-    last_rich: Option<&(i64, paste::Payload)>,
     window: isize,
 ) {
     let last = match store.history(None, 1) {
@@ -372,10 +363,11 @@ fn paste_last<R: audio::Recorder, T: asr::Transcriber, P: paste::Paster>(
             return;
         }
     };
-    let id = last.id;
+    let spoken = if last.snippet { store.spoken(last.id).unwrap_or_default() } else { None };
     let text = last.corrected.unwrap_or(last.text);
+    let payload = pipeline::replay(spoken.as_deref(), &saved_snippets(store), &text);
     let target = Target { process_name: foreground::process_name_of(window), window };
-    match dictation.paste_again(&pipeline::replay(last_rich, id, &text), &target) {
+    match dictation.paste_again(&payload, &target) {
         Ok(outcome) => {
             log::info!("paste last: {outcome:?}");
             if let Some(reason) = copy_card::Reason::for_outcome(outcome) {

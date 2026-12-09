@@ -37,8 +37,6 @@ impl State {
 pub struct DictationResult {
     /// What was pasted (the plain version).
     pub text: String,
-    /// Its formatted version, when a formatted snippet fired.
-    pub html: Option<String>,
     /// The transcript before expansion; `Some` only when a snippet fired.
     pub spoken: Option<String>,
     /// Length of the recorded audio.
@@ -259,7 +257,6 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
         let outcome = self.paster.paste(&payload, target).map_err(|e| log::error!("paste: {e:#}")).ok()?;
         Some(DictationResult {
             text: payload.plain,
-            html: payload.html,
             spoken,
             audio_ms,
             asr_ms,
@@ -291,12 +288,13 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
     }
 }
 
-/// What Paste last transcript pastes for history entry `id`, whose text is now `text`: the
-/// formatted version in `remembered` (the last formatted dictation of this run) only if it is that
-/// same entry with its text unchanged, else plain text.
-pub fn replay(remembered: Option<&(i64, Payload)>, id: i64, text: &str) -> Payload {
-    match remembered {
-        Some((rid, p)) if *rid == id && p.plain == text => p.clone(),
+/// What Paste last transcript pastes for a history entry whose text is `text`. If a snippet fired
+/// (`spoken` is what was said), the snippets are applied to it again, and the formatting is kept
+/// when that still gives exactly `text`. Anything else (no snippet, the snippet was since changed
+/// or deleted) is pasted as plain text.
+pub fn replay(spoken: Option<&str>, snippets: &[Snippet], text: &str) -> Payload {
+    match spoken.and_then(|s| expand(s, snippets)) {
+        Some(e) if e.plain == text && e.html.is_some() => Payload { plain: e.plain, html: e.html },
         _ => Payload::plain(text),
     }
 }
@@ -546,23 +544,27 @@ mod tests {
         let (mut d, payloads) = dictation_with_payloads("Sign off.");
         d.set_snippet_source(Box::new(|| vec![snippet("sign off", BOLD_DOC)]));
         let r = hold(&mut d, None, 80).expect("a result");
-        assert!(r.html.is_some(), "the result carries the formatted version");
-        let remembered = (7, Payload { plain: r.text.clone(), html: r.html });
-        d.paste_again(&replay(Some(&remembered), 7, "Kevin"), &tgt("notepad.exe")).unwrap();
+        // Only what history keeps (the text and what was said) is used, so this works after a restart.
+        let again = replay(r.spoken.as_deref(), &[snippet("sign off", BOLD_DOC)], &r.text);
+        d.paste_again(&again, &tgt("notepad.exe")).unwrap();
         let payloads = payloads.lock().unwrap();
         assert_eq!(payloads.len(), 2);
+        assert!(payloads[0].html.is_some());
         assert_eq!(payloads[1], payloads[0], "the same formatted paste again");
     }
 
     #[test]
-    fn paste_last_is_plain_unless_it_is_the_same_entry_unchanged() {
-        let rich = (7, Payload { plain: "Kevin".into(), html: Some("<b>Kevin</b>".into()) });
-        // The user edited the entry in history.
-        assert_eq!(replay(Some(&rich), 7, "Kevin F."), Payload::plain("Kevin F."));
-        // That entry was deleted and an older one with the same words is now the last.
-        assert_eq!(replay(Some(&rich), 6, "Kevin"), Payload::plain("Kevin"));
-        // Nothing formatted was dictated since Utter started.
-        assert_eq!(replay(None, 7, "Kevin"), Payload::plain("Kevin"));
+    fn paste_last_is_plain_unless_the_snippet_still_gives_the_same_text() {
+        let bold = [snippet("sign off", BOLD_DOC)];
+        assert!(replay(Some("Sign off."), &bold, "Kevin").html.is_some());
+        // Not a snippet dictation, even if it has the same words.
+        assert_eq!(replay(None, &bold, "Kevin"), Payload::plain("Kevin"));
+        // The entry's text is no longer what the snippet gives (the snippet was changed since).
+        assert_eq!(replay(Some("Sign off."), &bold, "Kevin F."), Payload::plain("Kevin F."));
+        // The snippet was deleted since.
+        assert_eq!(replay(Some("Sign off."), &[], "Kevin"), Payload::plain("Kevin"));
+        // The snippet is plain text now.
+        assert_eq!(replay(Some("Sign off."), &[snippet("sign off", PLAIN_DOC)], "k@example.com"), Payload::plain("k@example.com"));
     }
 
     #[test]
