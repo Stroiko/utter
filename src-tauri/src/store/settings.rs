@@ -10,6 +10,7 @@ const MIC_DEVICE: &str = "mic_device";
 const MIC_DEVICE_NAME: &str = "mic_device_name";
 const SHOW_INDICATOR: &str = "show_indicator";
 const THEME: &str = "theme";
+const SMART_FORMATTING: &str = "smart_formatting";
 
 impl Store {
     fn setting(&self, key: &str) -> anyhow::Result<Option<String>> {
@@ -75,6 +76,15 @@ impl Store {
         self.set_setting(SHOW_INDICATOR, if on { "1" } else { "0" })
     }
 
+    /// Run dictations through the cleanup model? Off unless the user turned it on.
+    pub fn smart_formatting(&self) -> anyhow::Result<bool> {
+        Ok(self.setting(SMART_FORMATTING)?.as_deref() == Some("1"))
+    }
+
+    pub fn set_smart_formatting(&self, on: bool) -> anyhow::Result<()> {
+        self.set_setting(SMART_FORMATTING, if on { "1" } else { "0" })
+    }
+
     /// The chosen theme. Cream if none was chosen or what's stored can't be read.
     pub fn theme(&self) -> crate::theme::Theme {
         self.setting(THEME)
@@ -117,6 +127,16 @@ mod tests {
         s.set_mic_device(None).unwrap();
         assert_eq!(s.mic_device().unwrap(), None);
         assert_eq!(s.mic_device_name().unwrap(), None);
+    }
+
+    #[test]
+    fn smart_formatting_defaults_off_and_roundtrips() {
+        let s = Store::open_in_memory().unwrap();
+        assert!(!s.smart_formatting().unwrap());
+        s.set_smart_formatting(true).unwrap();
+        assert!(s.smart_formatting().unwrap());
+        s.set_smart_formatting(false).unwrap();
+        assert!(!s.smart_formatting().unwrap());
     }
 
     #[test]

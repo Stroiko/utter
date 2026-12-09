@@ -246,3 +246,36 @@ pub fn theme_set(app: AppHandle, db: Db, theme: crate::theme::Theme) -> Result<T
     log::info!("settings: theme changed");
     Ok(state)
 }
+
+type Formatting<'a> = State<'a, Arc<crate::formatting::manager::FormattingManager>>;
+
+#[tauri::command(async)]
+pub fn formatting_status(fm: Formatting) -> crate::formatting::manager::FormattingStatus {
+    fm.status()
+}
+
+/// Turning it on starts the model (if downloaded) in the background; off stops it.
+#[tauri::command(async)]
+pub fn formatting_set_enabled(fm: Formatting, on: bool) -> Result<crate::formatting::manager::FormattingStatus, String> {
+    fm.inner().set_enabled(on).map_err(err)?;
+    Ok(fm.status())
+}
+
+/// Starts downloading the model; progress arrives as utter://formatting events.
+#[tauri::command(async)]
+pub fn formatting_download(fm: Formatting) -> crate::formatting::manager::FormattingStatus {
+    fm.inner().start_download();
+    fm.status()
+}
+
+#[tauri::command(async)]
+pub fn formatting_cancel_download(fm: Formatting) {
+    fm.cancel_download();
+}
+
+/// Stops the model and deletes the downloaded file.
+#[tauri::command(async)]
+pub fn formatting_remove(fm: Formatting) -> crate::formatting::manager::FormattingStatus {
+    fm.inner().remove_model();
+    fm.status()
+}
