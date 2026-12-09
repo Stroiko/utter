@@ -510,6 +510,11 @@ input {
   overflow-wrap: anywhere;
 }
 
+/* A snippet's text is shown as saved, with its line breaks. */
+.entry-text-snippet {
+  white-space: pre-wrap;
+}
+
 /* Each word is a button so a misheard one can be fixed in place. */
 .w {
   padding: 0;
@@ -767,14 +772,16 @@ input {
   font-size: var(--step-1);
 }
 
-.dialog label {
+.dialog label,
+.dialog-label {
   display: block;
   margin-bottom: 6px;
   color: var(--muted);
   font-size: var(--step--1);
 }
 
-.dialog textarea {
+.dialog textarea,
+.dialog-input {
   width: 100%;
   padding: 10px 12px;
   border: 1px solid var(--line);
@@ -785,7 +792,8 @@ input {
   resize: vertical;
 }
 
-.dialog textarea:focus-visible {
+.dialog textarea:focus-visible,
+.dialog-input:focus-visible {
   outline: none;
   border-color: var(--honey);
 }
@@ -801,6 +809,224 @@ input {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 18px;
+}
+
+/* Small icon buttons: list row actions, editor toolbar */
+
+.icon-btn {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.icon-btn svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.icon-btn:hover {
+  background: var(--line);
+  color: var(--text);
+}
+
+.icon-btn-danger:hover {
+  color: var(--danger);
+}
+
+.icon-btn[aria-pressed="true"] {
+  background: var(--honey-soft);
+  color: var(--honey-soft-text);
+}
+
+/* Snippets */
+
+.snippets-add {
+  margin-top: 28px;
+  padding: 8px 18px;
+  border-radius: 10px;
+  font-size: var(--step-0);
+}
+
+.snippet-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.snippet-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
+  align-items: center;
+  gap: 4px 20px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.snippet-trigger {
+  font-size: var(--step-1);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.snippet-preview {
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.snippet-actions {
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+}
+
+.snippet-row:hover .snippet-actions,
+.snippet-row:focus-within .snippet-actions {
+  opacity: 1;
+}
+
+.snippet-row .confirm {
+  grid-column: 1 / -1;
+  margin-top: 4px;
+}
+
+.snippet-dialog {
+  width: min(580px, calc(100vw - 32px));
+}
+
+.dialog-label {
+  margin-top: 18px;
+}
+
+.snippet-editor {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--ink);
+}
+
+.snippet-editor:focus-within {
+  border-color: var(--honey);
+}
+
+.snippet-toolbar {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.snippet-toolbar .icon-btn {
+  border-radius: 6px;
+}
+
+.snippet-toolbar .icon-btn svg {
+  stroke-width: 2;
+}
+
+.snippet-link {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.dialog .snippet-link label {
+  margin: 0;
+}
+
+.snippet-link input {
+  width: 100%;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--ink);
+  font-size: var(--step--1);
+}
+
+.snippet-link input:focus-visible {
+  outline: none;
+  border-color: var(--honey);
+}
+
+.snippet-link-actions {
+  grid-column: 2;
+  display: flex;
+  gap: 6px;
+}
+
+.btn-quiet:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* The editable area itself (TipTap's ProseMirror element). */
+.snippet-editor-text {
+  min-height: 140px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  color: var(--text);
+  /* Lighter than the app's 520 so bold stands out, on dark themes too. */
+  font-weight: 450;
+  overflow-wrap: anywhere;
+}
+
+.snippet-editor-text:focus-visible {
+  outline: none;
+}
+
+.snippet-editor-text p,
+.snippet-editor-text ul,
+.snippet-editor-text ol {
+  margin: 0;
+}
+
+.snippet-editor-text ul,
+.snippet-editor-text ol {
+  padding-left: 24px;
+}
+
+.snippet-editor-text li::marker {
+  color: var(--muted);
+}
+
+.snippet-editor-text strong {
+  font-weight: 750;
+}
+
+.snippet-editor-text a {
+  color: var(--honey-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.snippet-count {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: var(--step--1);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.snippet-count-over {
+  color: var(--danger);
+  font-weight: 600;
 }
 
 /* App-level error banner */
@@ -839,7 +1065,8 @@ input {
 
 @media (hover: none) {
   .remove,
-  .entry-actions {
+  .entry-actions,
+  .snippet-actions {
     opacity: 1;
   }
 }

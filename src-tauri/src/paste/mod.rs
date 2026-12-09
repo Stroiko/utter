@@ -10,6 +10,7 @@ pub mod field;
 
 pub use combo::{combo_for, is_terminal, PasteCombo};
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -35,10 +36,29 @@ pub enum PasteOutcome {
     NoTextField,
 }
 
+/// What to paste: plain text, optionally with an HTML version of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Payload {
+    pub plain: String,
+    pub html: Option<String>,
+}
+
+impl Payload {
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self { plain: text.into(), html: None }
+    }
+}
+
 pub trait Clipboard {
     /// `None` when the clipboard is empty or holds something other than text.
     fn get_text(&mut self) -> Option<String>;
     fn set_text(&mut self, s: &str) -> anyhow::Result<()>;
+    /// Both formats at once: apps that take formatting read `html`, the rest read `plain`.
+    fn set_html(&mut self, html: &str, plain: &str) -> anyhow::Result<()>;
+    /// Puts back text the user had on the clipboard, exactly as it was read.
+    fn restore_text(&mut self, s: &str) -> anyhow::Result<()> {
+        self.set_text(s)
+    }
 }
 
 pub trait KeySender {
@@ -50,7 +70,7 @@ pub trait KeySender {
 }
 
 pub trait Paster: Send {
-    fn paste(&mut self, text: &str, target: &Target) -> anyhow::Result<PasteOutcome>;
+    fn paste(&mut self, payload: &Payload, target: &Target) -> anyhow::Result<PasteOutcome>;
 }
 
 /// Clipboard-based paste. Restores the previous clipboard text after `restore_delay`, giving the
@@ -76,13 +96,16 @@ impl<C: Clipboard, K: KeySender> ClipboardPaster<C, K> {
 }
 
 impl<C: Clipboard + Send, K: KeySender + Send> Paster for ClipboardPaster<C, K> {
-    fn paste(&mut self, text: &str, target: &Target) -> anyhow::Result<PasteOutcome> {
+    fn paste(&mut self, payload: &Payload, target: &Target) -> anyhow::Result<PasteOutcome> {
         if self.field.check(target) == field::Verdict::NoText {
             log::info!("no text box has focus; not pasting");
             return Ok(PasteOutcome::NoTextField);
         }
         let previous = self.clipboard.get_text();
-        self.clipboard.set_text(text)?;
+        match &payload.html {
+            Some(html) => self.clipboard.set_html(html, &payload.plain)?,
+            None => self.clipboard.set_text(&payload.plain)?,
+        }
 
         // Holding Win while we send Ctrl+V would open clipboard history instead of pasting.
         if !self.keys.wait_for_modifiers_released() {
@@ -100,7 +123,7 @@ impl<C: Clipboard + Send, K: KeySender + Send> Paster for ClipboardPaster<C, K> 
         }
         if let Some(prev) = previous {
             std::thread::sleep(self.restore_delay);
-            self.clipboard.set_text(&prev)?;
+            self.clipboard.restore_text(&prev)?;
         }
         Ok(PasteOutcome::Pasted)
     }
@@ -110,7 +133,9 @@ pub const DEFAULT_RESTORE_DELAY: Duration = Duration::from_millis(250);
 const MODIFIER_RELEASE_TIMEOUT: Duration = Duration::from_millis(1000);
 
 /// The real Windows clipboard. Our writes are kept out of clipboard history (Win+V) and cloud
-/// clipboard sync, so dictations don't pile up there.
+/// clipboard sync, so dictations don't pile up there. Plain text Utter pastes gets Windows line
+/// breaks here, and only here: everything before the clipboard (history, the HTML) keeps `\n`.
+/// The user's own text is deliberately put back raw (`restore_text`), exactly as it was read.
 pub struct SystemClipboard(arboard::Clipboard);
 
 impl SystemClipboard {
@@ -125,8 +150,35 @@ impl Clipboard for SystemClipboard {
     }
     fn set_text(&mut self, s: &str) -> anyhow::Result<()> {
         use arboard::SetExtWindows;
+        Ok(self.0.set().exclude_from_history().exclude_from_cloud().text(crlf(s))?)
+    }
+    fn set_html(&mut self, html: &str, plain: &str) -> anyhow::Result<()> {
+        use arboard::SetExtWindows;
+        Ok(self.0.set().exclude_from_history().exclude_from_cloud().html(Cow::Borrowed(html), Some(crlf(plain)))?)
+    }
+    fn restore_text(&mut self, s: &str) -> anyhow::Result<()> {
+        use arboard::SetExtWindows;
         Ok(self.0.set().exclude_from_history().exclude_from_cloud().text(s)?)
     }
+}
+
+/// Windows line breaks for the real clipboard: classic Win32 edit boxes run bare-`\n` lines
+/// together. Every `\n` not already preceded by `\r` becomes `\r\n`; text without line breaks is
+/// passed through untouched.
+fn crlf(text: &str) -> Cow<'_, str> {
+    if !text.contains('\n') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + text.matches('\n').count());
+    let mut prev = None;
+    for c in text.chars() {
+        if c == '\n' && prev != Some('\r') {
+            out.push('\r');
+        }
+        out.push(c);
+        prev = Some(c);
+    }
+    Cow::Owned(out)
 }
 
 /// Sends the paste keystroke with SendInput.
@@ -204,6 +256,11 @@ mod tests {
             self.content = Some(s.to_string());
             Ok(())
         }
+        fn set_html(&mut self, html: &str, plain: &str) -> anyhow::Result<()> {
+            self.log.lock().unwrap().push(format!("set_html({html}|{plain})"));
+            self.content = Some(plain.to_string());
+            Ok(())
+        }
     }
 
     struct FakeKeys {
@@ -246,21 +303,21 @@ mod tests {
     #[test]
     fn paste_sets_text_then_sends_combo_then_restores_previous() {
         let (mut p, log) = paster(Some("old"));
-        assert_eq!(p.paste("hello", &target("notepad.exe")).unwrap(), PasteOutcome::Pasted);
+        assert_eq!(p.paste(&Payload::plain("hello"), &target("notepad.exe")).unwrap(), PasteOutcome::Pasted);
         assert_eq!(*log.lock().unwrap(), vec!["get", "set(hello)", "send(CtrlV)", "set(old)"]);
     }
 
     #[test]
     fn paste_does_not_restore_when_clipboard_was_empty() {
         let (mut p, log) = paster(None);
-        p.paste("hello", &target("notepad.exe")).unwrap();
+        p.paste(&Payload::plain("hello"), &target("notepad.exe")).unwrap();
         assert_eq!(*log.lock().unwrap(), vec!["get", "set(hello)", "send(CtrlV)"]);
     }
 
     #[test]
     fn paste_into_vscode_uses_shift_insert() {
         let (mut p, log) = paster(None);
-        p.paste("hello", &target("Code.exe")).unwrap();
+        p.paste(&Payload::plain("hello"), &target("Code.exe")).unwrap();
         assert!(log.lock().unwrap().contains(&"send(ShiftInsert)".to_string()));
     }
 
@@ -268,29 +325,69 @@ mod tests {
     fn unknown_target_uses_ctrl_v_without_focus_check() {
         let (mut p, log) = paster_with(None, |k| k.foreground = 7);
         let unknown = Target { process_name: None, window: 0 };
-        assert_eq!(p.paste("hello", &unknown).unwrap(), PasteOutcome::Pasted);
+        assert_eq!(p.paste(&Payload::plain("hello"), &unknown).unwrap(), PasteOutcome::Pasted);
         assert!(log.lock().unwrap().contains(&"send(CtrlV)".to_string()));
     }
 
     #[test]
     fn focus_changed_leaves_transcript_on_clipboard_without_sending() {
         let (mut p, log) = paster_with(Some("old"), |k| k.foreground = 7);
-        assert_eq!(p.paste("hello", &target("notepad.exe")).unwrap(), PasteOutcome::LeftOnClipboard);
+        assert_eq!(p.paste(&Payload::plain("hello"), &target("notepad.exe")).unwrap(), PasteOutcome::LeftOnClipboard);
         assert_eq!(*log.lock().unwrap(), vec!["get", "set(hello)"]);
     }
 
     #[test]
     fn modifiers_still_held_leaves_transcript_on_clipboard() {
         let (mut p, log) = paster_with(Some("old"), |k| k.modifiers_released = false);
-        assert_eq!(p.paste("hello", &target("notepad.exe")).unwrap(), PasteOutcome::LeftOnClipboard);
+        assert_eq!(p.paste(&Payload::plain("hello"), &target("notepad.exe")).unwrap(), PasteOutcome::LeftOnClipboard);
         assert_eq!(*log.lock().unwrap(), vec!["get", "set(hello)"]);
     }
 
     #[test]
     fn blocked_sendinput_does_not_restore_over_transcript() {
         let (mut p, log) = paster_with(Some("old"), |k| k.send_ok = false);
-        assert_eq!(p.paste("hello", &target("notepad.exe")).unwrap(), PasteOutcome::LeftOnClipboard);
+        assert_eq!(p.paste(&Payload::plain("hello"), &target("notepad.exe")).unwrap(), PasteOutcome::LeftOnClipboard);
         assert_eq!(*log.lock().unwrap(), vec!["get", "set(hello)", "send(CtrlV)"]);
+    }
+
+    #[test]
+    fn formatted_payload_sets_html_with_plain_alternative() {
+        let (mut p, log) = paster(None);
+        let payload = Payload { plain: "x".into(), html: Some("<b>x</b>".into()) };
+        assert_eq!(p.paste(&payload, &target("notepad.exe")).unwrap(), PasteOutcome::Pasted);
+        let log = log.lock().unwrap();
+        assert!(log.contains(&"set_html(<b>x</b>|x)".to_string()));
+        assert!(!log.contains(&"set(x)".to_string()));
+    }
+
+    #[test]
+    fn plain_payload_pastes_as_before() {
+        let (mut p, log) = paster(Some("old"));
+        assert_eq!(p.paste(&Payload::plain("hello"), &target("notepad.exe")).unwrap(), PasteOutcome::Pasted);
+        assert_eq!(*log.lock().unwrap(), vec!["get", "set(hello)", "send(CtrlV)", "set(old)"]);
+    }
+
+    /// Logs which method wrote what, so a test can tell the paste from the restore.
+    struct SpyClipboard {
+        log: Log,
+        content: Option<String>,
+    }
+    impl Clipboard for SpyClipboard {
+        fn get_text(&mut self) -> Option<String> {
+            self.content.clone()
+        }
+        fn set_text(&mut self, s: &str) -> anyhow::Result<()> {
+            self.log.lock().unwrap().push(format!("set_text({s:?})"));
+            Ok(())
+        }
+        fn set_html(&mut self, html: &str, plain: &str) -> anyhow::Result<()> {
+            self.log.lock().unwrap().push(format!("set_html({html:?}, {plain:?})"));
+            Ok(())
+        }
+        fn restore_text(&mut self, s: &str) -> anyhow::Result<()> {
+            self.log.lock().unwrap().push(format!("restore_text({s:?})"));
+            Ok(())
+        }
     }
 
     struct Fixed(field::Verdict);
@@ -301,10 +398,44 @@ mod tests {
     }
 
     #[test]
+    fn previous_text_is_put_back_through_restore_text() {
+        let log: Log = Default::default();
+        let keys = FakeKeys { log: log.clone(), foreground: NOTEPAD, modifiers_released: true, send_ok: true };
+        let clipboard = SpyClipboard { log: log.clone(), content: Some("copied\nfrom an LF file".into()) };
+        let mut p = ClipboardPaster::new(clipboard, keys, Duration::ZERO);
+        assert_eq!(p.paste(&Payload::plain("hello"), &target("notepad.exe")).unwrap(), PasteOutcome::Pasted);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![r#"set_text("hello")"#, "send(CtrlV)", r#"restore_text("copied\nfrom an LF file")"#]
+        );
+    }
+
+    #[test]
+    fn crlf_turns_bare_line_breaks_into_windows_ones() {
+        assert_eq!(crlf("a\nb"), "a\r\nb");
+        assert_eq!(crlf("a\n\nb\n"), "a\r\n\r\nb\r\n");
+        assert_eq!(crlf("a\r\nb\nc"), "a\r\nb\r\nc");
+    }
+
+    #[test]
+    fn crlf_leaves_windows_line_breaks_and_single_lines_alone() {
+        assert_eq!(crlf("a\r\nb"), "a\r\nb");
+        assert!(matches!(crlf("one line, no breaks"), Cow::Borrowed("one line, no breaks")));
+    }
+
+    #[test]
+    fn formatted_payload_restores_previous_text() {
+        let (mut p, log) = paster(Some("old"));
+        let payload = Payload { plain: "x".into(), html: Some("<b>x</b>".into()) };
+        p.paste(&payload, &target("notepad.exe")).unwrap();
+        assert_eq!(log.lock().unwrap().last().unwrap(), "set(old)");
+    }
+
+    #[test]
     fn no_text_box_sends_nothing_and_leaves_the_clipboard_alone() {
         let (p, log) = paster(Some("old"));
         let mut p = p.with_field_check(Box::new(Fixed(field::Verdict::NoText)));
-        assert_eq!(p.paste("hello", &target("explorer.exe")).unwrap(), PasteOutcome::NoTextField);
+        assert_eq!(p.paste(&Payload::plain("hello"), &target("explorer.exe")).unwrap(), PasteOutcome::NoTextField);
         assert!(log.lock().unwrap().is_empty(), "clipboard never read or written, no keystroke");
     }
 
@@ -313,7 +444,7 @@ mod tests {
         for v in [field::Verdict::Text, field::Verdict::Unknown] {
             let (p, log) = paster(Some("old"));
             let mut p = p.with_field_check(Box::new(Fixed(v)));
-            assert_eq!(p.paste("hello", &target("notepad.exe")).unwrap(), PasteOutcome::Pasted);
+            assert_eq!(p.paste(&Payload::plain("hello"), &target("notepad.exe")).unwrap(), PasteOutcome::Pasted);
             assert_eq!(*log.lock().unwrap(), vec!["get", "set(hello)", "send(CtrlV)", "set(old)"]);
         }
     }

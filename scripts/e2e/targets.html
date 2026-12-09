@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Utter e2e targets</title>
+    <style>
+      body {
+        font: 15px/1.5 "Segoe UI", sans-serif;
+        margin: 24px;
+        max-width: 720px;
+      }
+      textarea,
+      #rich {
+        display: block;
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 140px;
+        margin: 4px 0 20px;
+        padding: 8px;
+        border: 1px solid #888;
+        font: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <p>Utter's Snippets end-to-end check pastes here. Please don't type while it runs.</p>
+    <label for="plain">Plain text (textarea)</label>
+    <textarea id="plain"></textarea>
+    <p id="rich-label">Formatted text (contenteditable)</p>
+    <div id="rich" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="rich-label"></div>
+  </body>
+</html>

@@ -19,6 +19,8 @@ pub struct NewDictation<'a> {
     pub asr_ms: u64,
     /// False when the text was left on the clipboard.
     pub pasted: bool,
+    /// The transcript before snippets expanded, when one fired (then `text` is the pasted result).
+    pub spoken: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -36,9 +38,11 @@ pub struct HistoryEntry {
     pub pasted: bool,
     pub has_audio: bool,
     pub for_testing: bool,
+    /// True when a snippet fired: `text` is the expansion and the row can't be edited.
+    pub snippet: bool,
 }
 
-const COLUMNS: &str = "id, created_at, text, corrected, app, audio_ms, asr_ms, words, pasted, audio_file IS NOT NULL, for_testing";
+const COLUMNS: &str = "id, created_at, text, corrected, app, audio_ms, asr_ms, words, pasted, audio_file IS NOT NULL, for_testing, spoken IS NOT NULL";
 
 fn entry(r: &Row) -> rusqlite::Result<HistoryEntry> {
     Ok(HistoryEntry {
@@ -53,6 +57,7 @@ fn entry(r: &Row) -> rusqlite::Result<HistoryEntry> {
         pasted: r.get(8)?,
         has_audio: r.get(9)?,
         for_testing: r.get(10)?,
+        snippet: r.get(11)?,
     })
 }
 
@@ -73,8 +78,8 @@ impl Store {
     pub fn add_dictation(&self, d: &NewDictation) -> anyhow::Result<i64> {
         let conn = self.conn();
         conn.execute(
-            "INSERT INTO dictations (created_at, text, app, audio_ms, asr_ms, words, pasted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![d.created_at, d.text, d.app, d.audio_ms as i64, d.asr_ms as i64, d.text.split_whitespace().count() as i64, d.pasted],
+            "INSERT INTO dictations (created_at, text, app, audio_ms, asr_ms, words, pasted, spoken) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![d.created_at, d.text, d.app, d.audio_ms as i64, d.asr_ms as i64, d.spoken.unwrap_or(d.text).split_whitespace().count() as i64, d.pasted, d.spoken],
         )?;
         Ok(conn.last_insert_rowid())
     }
@@ -159,7 +164,7 @@ impl Store {
     /// Every dictation as the Insights page needs it, oldest first.
     pub fn insight_rows(&self) -> anyhow::Result<Vec<InsightRow>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT created_at, text, corrected, app, audio_ms, words FROM dictations ORDER BY created_at, id")?;
+        let mut stmt = conn.prepare("SELECT created_at, COALESCE(spoken, text), CASE WHEN spoken IS NULL THEN corrected END, app, audio_ms, words FROM dictations ORDER BY created_at, id")?;
         let rows = stmt.query_map([], |r| {
             Ok(InsightRow {
                 created_at: r.get(0)?,
@@ -192,7 +197,7 @@ mod tests {
     use crate::store::Store;
 
     fn add(s: &Store, at: i64, text: &str) -> i64 {
-        s.add_dictation(&NewDictation { created_at: at, text, app: Some("notepad.exe"), audio_ms: 1000, asr_ms: 50, pasted: true }).unwrap()
+        s.add_dictation(&NewDictation { created_at: at, text, app: Some("notepad.exe"), audio_ms: 1000, asr_ms: 50, pasted: true, spoken: None }).unwrap()
     }
 
     fn texts(v: &[HistoryEntry]) -> Vec<&str> {
@@ -304,5 +309,43 @@ mod tests {
         assert_eq!(s.audio_file(a).unwrap().as_deref(), Some("a.wav"));
         s.set_audio_file(a, None).unwrap();
         assert!(s.audio_files().unwrap().is_empty());
+    }
+
+    fn add_snippet(s: &Store, at: i64, text: &str, spoken: &str) -> i64 {
+        s.add_dictation(&NewDictation { created_at: at, text, app: None, audio_ms: 1000, asr_ms: 50, pasted: true, spoken: Some(spoken) }).unwrap()
+    }
+
+    #[test]
+    fn snippet_dictation_counts_spoken_words() {
+        let s = Store::open_in_memory().unwrap();
+        let long = vec!["word"; 40].join(" ");
+        let id = add_snippet(&s, 100, &long, "My email.");
+        let e = s.dictation(id).unwrap().unwrap();
+        assert_eq!(e.words, 2);
+        assert!(e.snippet);
+        assert_eq!(e.text, long, "the pasted text is kept");
+        assert_eq!(s.stats(100, 0).unwrap().total_words, 2);
+    }
+
+    #[test]
+    fn insight_rows_use_spoken_text() {
+        let s = Store::open_in_memory().unwrap();
+        let id = add_snippet(&s, 100, "me@example.com is my address, write any time.", "My email.");
+        s.set_corrected(id, "stale fix").unwrap();
+        let rows = s.insight_rows().unwrap();
+        assert_eq!(rows[0].text, "My email.");
+        assert_eq!(rows[0].corrected, None);
+        assert_eq!(rows[0].words, 2);
+    }
+
+    #[test]
+    fn ordinary_dictation_is_not_a_snippet_row() {
+        let s = Store::open_in_memory().unwrap();
+        let id = add(&s, 100, "Just words.");
+        s.set_corrected(id, "Just fixed words.").unwrap();
+        assert!(!s.dictation(id).unwrap().unwrap().snippet);
+        let rows = s.insight_rows().unwrap();
+        assert_eq!(rows[0].text, "Just words.");
+        assert_eq!(rows[0].corrected.as_deref(), Some("Just fixed words."));
     }
 }
