@@ -1639,11 +1639,11 @@ body.copycard-body #root {
 
 .copycard {
   display: grid;
-  grid-template-rows: auto 1fr auto;
-  gap: 8px;
+  grid-template-rows: 1fr auto;
+  gap: 10px;
   height: 100%;
   box-sizing: border-box;
-  padding: 12px 14px;
+  padding: 12px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
@@ -1653,55 +1653,6 @@ body.copycard-body #root {
 
 .copycard p {
   margin: 0;
-}
-
-.copycard-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.copycard-title {
-  flex: 1;
-  font-weight: 650;
-}
-
-.copycard-title::before {
-  content: "";
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: 8px;
-  border-radius: 50%;
-  background: var(--honey);
-  vertical-align: 1px;
-}
-
-.copycard-close {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-}
-
-.copycard-close:hover {
-  background: var(--line);
-  color: var(--text);
-}
-
-.copycard-close svg {
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
 }
 
 .copycard-text {
@@ -1719,15 +1670,7 @@ body.copycard-body #root {
 
 .copycard-foot {
   display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.copycard-detail {
-  flex: 1;
-  min-width: 0;
-  color: var(--muted);
-  font-size: var(--step--1);
+  justify-content: center;
 }
 
 .copycard-copy {

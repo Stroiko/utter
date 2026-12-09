@@ -7,9 +7,9 @@ listening pill) with a Copy button, like Wispr Flow does. Nothing is lost.
 
 - **No text box** (`PasteOutcome::NoTextField`): before sending Ctrl+V, `paste::field` asks UI
   Automation what has keyboard focus in the target app. If it's clearly not a text box, no paste is
-  sent and the clipboard isn't touched. Card: "No text box to paste into".
+  sent and the clipboard isn't touched.
 - **Paste may not have landed** (`LeftOnClipboard`: focus moved, modifiers held, input blocked):
-  the text is already on the clipboard. Card: "Couldn't paste. It's on your clipboard."
+  the text is already on the clipboard.
 
 ## Text box rules (`paste::field::classify`)
 
@@ -30,7 +30,8 @@ Checked on real windows (Chrome, Notepad, File Explorer) with a probe:
 
 ## The card
 
-A non-focusable, always-on-top window (`copycard`), so the user's app keeps focus. It hides after
+Just the dictated text and a Copy button centred below it (no title or hint line, per Kevin). A
+non-focusable, always-on-top window (`copycard`), so the user's app keeps focus. It hides after
 12 s, or 4 s after the mouse leaves it, and stays while hovered. Copy uses a normal clipboard write
 (it shows in Win+V history, since the user asked for it), shows "Copied", then hides. A newer
 dictation replaces the card. History still records the dictation, marked not pasted.

@@ -8,11 +8,6 @@ const AFTER_LEAVE_MS = 4_000;
 /** After Copy, long enough to read "Copied". */
 const AFTER_COPY_MS = 1_000;
 
-const COPY: Record<CopyCardData["reason"], { title: string; detail: string }> = {
-  no_text_field: { title: "No text box to paste into", detail: "Copy it, then paste where you need it." },
-  on_clipboard: { title: "Couldn't paste", detail: "It's on your clipboard. Press Ctrl+V to paste it." },
-};
-
 /** Shows a dictation that couldn't be pasted, with a Copy button. */
 export function CopyCard() {
   const [card, setCard] = useState<CopyCardData | null>(null);
@@ -47,7 +42,6 @@ export function CopyCard() {
   }, []);
 
   if (!card) return null;
-  const words = COPY[card.reason];
 
   async function copy() {
     if (!card) return;
@@ -65,23 +59,14 @@ export function CopyCard() {
     <div
       className="copycard"
       role="dialog"
-      aria-label={words.title}
+      aria-label="Your dictation"
       onMouseEnter={() => window.clearTimeout(timer.current)}
       onMouseLeave={() => !copied && closeIn(card, AFTER_LEAVE_MS)}
     >
-      <div className="copycard-head">
-        <p className="copycard-title">{words.title}</p>
-        <button type="button" className="copycard-close" aria-label="Close" onClick={() => close(card)}>
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M6 6l12 12M18 6 6 18" />
-          </svg>
-        </button>
-      </div>
       <p className="copycard-text">{card.text}</p>
       <div className="copycard-foot">
-        <span className="copycard-detail">{error ?? words.detail}</span>
-        <button type="button" className="copycard-copy" onClick={copy} disabled={copied}>
-          {copied ? "Copied" : "Copy"}
+        <button type="button" className="copycard-copy" onClick={copy} disabled={copied} title={error ?? undefined}>
+          {error ? "Couldn't copy" : copied ? "Copied" : "Copy"}
         </button>
       </div>
     </div>

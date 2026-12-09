@@ -13,7 +13,7 @@ use crate::paste::PasteOutcome;
 
 pub const WINDOW: &str = "copycard";
 const WIDTH: f64 = 400.0;
-const HEIGHT: f64 = 196.0;
+const HEIGHT: f64 = 168.0;
 /// Sits just above where the listening pill shows (pill height 34 + its 14 gap + 10).
 const BOTTOM: f64 = 58.0;
 /// Hidden after this long if the page never hid it (it hides itself sooner unless hovered).
