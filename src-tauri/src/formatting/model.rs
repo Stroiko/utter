@@ -119,14 +119,14 @@ pub fn download(url: &str, progress: &mut dyn FnMut(u64, u64), cancel: &AtomicBo
     Ok(())
 }
 
-/// Deletes cleanup models other than the current one from `dir` (older versions after an update).
+/// Earlier versions' file names, deleted once the current model has downloaded. Only these: a
+/// newer version or a file the user put there is left alone.
+const OLDER_MODEL_FILES: &[&str] = &["utter-cleanup-q4_k_m.gguf", "utter-cleanup-v1-q4_k_m.gguf"];
+
+/// Deletes earlier versions of the cleanup model from `dir` (after an update).
 pub fn remove_stale_models(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("utter-cleanup-") && name.ends_with(".gguf") && name != MODEL_FILE {
-            let _ = std::fs::remove_file(entry.path());
-        }
+    for name in OLDER_MODEL_FILES.iter().filter(|n| **n != MODEL_FILE) {
+        let _ = std::fs::remove_file(dir.join(name));
     }
 }
 
@@ -189,14 +189,16 @@ mod tests {
     fn removing_stale_models_keeps_only_the_current_one() {
         let dir = std::env::temp_dir().join(format!("utter-stale-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for name in ["utter-cleanup-q4_k_m.gguf", "utter-cleanup-v0-q4_k_m.gguf", MODEL_FILE, "notes.txt"] {
+        let names = ["utter-cleanup-q4_k_m.gguf", "utter-cleanup-v1-q4_k_m.gguf", MODEL_FILE, "utter-cleanup-v9-q4_k_m.gguf", "utter-cleanup-mine.gguf"];
+        for name in names {
             std::fs::write(dir.join(name), b"x").unwrap();
         }
         remove_stale_models(&dir);
         assert!(dir.join(MODEL_FILE).exists(), "the current model stays");
-        assert!(dir.join("notes.txt").exists(), "unrelated files stay");
         assert!(!dir.join("utter-cleanup-q4_k_m.gguf").exists(), "the unversioned v1 name goes");
-        assert!(!dir.join("utter-cleanup-v0-q4_k_m.gguf").exists(), "older versions go");
+        assert!(!dir.join("utter-cleanup-v1-q4_k_m.gguf").exists(), "v1 goes");
+        assert!(dir.join("utter-cleanup-v9-q4_k_m.gguf").exists(), "a newer version stays");
+        assert!(dir.join("utter-cleanup-mine.gguf").exists(), "the user's own file stays");
     }
 
     #[test]

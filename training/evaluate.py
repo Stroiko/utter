@@ -29,16 +29,25 @@ from real_misses import MISSES  # noqa: E402
 SYSTEM = "Format this dictation. Add quotation marks, list layout and self-corrections where needed; otherwise return it unchanged."
 
 
+FORMAT_TIMEOUT_MS = 1500  # the app's limit (src-tauri/src/formatting/client.rs)
+
+
 def ask(port: int, text: str):
+    """(answer, ms) the way the app asks; the answer is None where the app would not use it (cut
+    off at max_tokens, or slower than the app waits)."""
+    estimate = len(text) // 3 + 16
     body = json.dumps({
         "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}],
-        "temperature": 0, "max_tokens": 300, "cache_prompt": True,
+        "temperature": 0, "max_tokens": min(max(estimate * 2, 16), 512), "cache_prompt": True,
     }).encode()
     req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", body, {"Content-Type": "application/json"})
     t0 = time.perf_counter()
     with urllib.request.urlopen(req, timeout=120) as r:
-        out = json.load(r)["choices"][0]["message"]["content"]
-    return out.replace("<think>", "").replace("</think>", "").strip(), (time.perf_counter() - t0) * 1000
+        choice = json.load(r)["choices"][0]
+    ms = (time.perf_counter() - t0) * 1000
+    if choice.get("finish_reason") != "stop" or ms > FORMAT_TIMEOUT_MS:
+        return None, ms
+    return choice["message"]["content"].replace("<think>", "").replace("</think>", "").strip(), ms
 
 
 def norm(s: str) -> str:
@@ -56,7 +65,7 @@ def score(port: int, items):
     for it in items:
         out, ms = ask(port, it["input"])
         times.append(ms)
-        ok = check(it["input"], out)
+        ok = out is not None and check(it["input"], out)
         final = out if ok else it["input"]
         s = by.setdefault(group(it), {"n": 0, "final": 0, "rejected": 0, "baseline": 0})
         s["n"] += 1
@@ -82,6 +91,11 @@ def report(title: str, items, models):
             cols.append(f"{100 * s['final'] / n:9.0f}% {100 * s['rejected'] / n:6.0f}%")
         print(f"{k:22s} {n:4d} " + " ".join(cols) + f" {100 * first[k]['baseline'] / n:9.0f}%")
     print(f"{'ALL':22s} {len(items):4d} " + " ".join(f"{totals[l]:>10d} {'':>7s}" for l in labels))
+    # The rows that are both messy and need an edit: what v2 was built for.
+    messy = [k for k in first if k.endswith(" noisy") and not k.startswith("same")]
+    if messy:
+        n = sum(first[k]["n"] for k in messy)
+        print(f"{'MESSY EDITS':22s} {n:4d} " + " ".join(f"{sum(results[l][0][k]['final'] for k in messy):>10d} {'':>7s}" for l in labels))
 
 
 def main():
@@ -91,8 +105,13 @@ def main():
         ask(port, "Warm up.")
     load = lambda name: [json.loads(l) for l in (HERE / "data" / name).open(encoding="utf-8")]
     rows = load("test.jsonl")
+    # train.py picks its best checkpoint on 500 of these rows (seed 2); leave them out here.
+    picked = list(rows)
+    random.Random(2).shuffle(picked)
+    used = {r["input"] for r in picked[:500]}
     random.Random(3).shuffle(rows)
-    report("held-out topics", rows[:limit], models)
+    rows = [r for r in rows if r["input"] not in used]
+    report("held-out topics (not used to pick the checkpoint)", rows[:limit], models)
     if (HERE / "data" / "asr_test.jsonl").exists():
         report("messy: real Parakeet transcripts of held-out dictations", load("asr_test.jsonl"), models)
     report("hand-written", [{"skill": c, "input": i, "output": o or i} for c, i, o in CASES], models)
