@@ -15,9 +15,11 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from guard import check  # noqa: E402
+from asr_noise import noisy  # noqa: E402
 
 DATA = pathlib.Path(__file__).parent / "data"
 SYSTEM = "Format this dictation. Add quotation marks, list layout and self-corrections where needed; otherwise return it unchanged."
+NOISE_SHARE = 0.5  # v2: this share of pairs also gets a copy with speech-recognition punctuation noise
 TEST_TOPICS = {"a wedding", "car maintenance", "a sales call", "spreadsheet formulas", "a pet at the vet", "a research paper"}
 QUOTE = re.compile(r'"([^"]+)"')
 SINGLE_QUOTED = re.compile(r"(?<![\w'])'([^'\n]{1,60}?)'(?![\w'])")
@@ -225,6 +227,7 @@ def list_pairs(line: str, rng: random.Random):
 
 def main():
     rng = random.Random(7)
+    noise_rng = random.Random(9)
     rows = [json.loads(l) for l in (DATA / "raw.jsonl").open(encoding="utf-8")]
     # Round 3: quoting regenerated under Rule A, plus names that stay unquoted.
     if (DATA / "raw_r3.jsonl").exists():
@@ -270,14 +273,23 @@ def main():
         else:  # plain, reported, cue_words, ordinal_words: unchanged
             ok = '"' not in t and not re.search(r"[\[\]{}]|^\s*[-*]|\n", t)
             pairs = [(t, t)] if ok else []
+        # v2: a noisy copy of some pairs (asr_noise.py), marked "noisy". Drawn from its own
+        # generator, so the clean pairs stay exactly as in v1.
+        tagged = [(inp, target, False) for inp, target in pairs]
         for inp, target in pairs:
+            if noise_rng.random() < NOISE_SHARE:
+                extra = noisy(skill, inp, target, noise_rng)
+                if extra:
+                    tagged.append((*extra, True))
+        for inp, target, is_noisy in tagged:
             if inp.strip() == "" or not check(inp, target):
                 dropped[skill] = dropped.get(skill, 0) + 1
                 continue
             kind = "same" if inp == target else skill
-            made[kind] = made.get(kind, 0) + 1
+            label = kind + (" noisy" if is_noisy else "")
+            made[label] = made.get(label, 0) + 1
             split = "test" if r["topic"] in TEST_TOPICS else "train"
-            out[split].append({"skill": kind, "input": inp, "output": target})
+            out[split].append({"skill": kind, "noisy": is_noisy, "input": inp, "output": target})
     for split, items in out.items():
         rng.shuffle(items)
         with (DATA / f"{split}.jsonl").open("w", encoding="utf-8") as f:
