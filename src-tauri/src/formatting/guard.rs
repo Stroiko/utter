@@ -13,7 +13,16 @@ const LIST_CUE_WORDS: &[&str] = &[
 /// Phrases that mark a self-correction, as word sequences.
 const CORRECTION_CUES: &[&[&str]] = &[
     &["actually"], &["no"], &["i", "mean"], &["sorry"], &["wait"], &["or", "rather"], &["scratch", "that"],
-    &["make", "it"], &["make", "that"],
+    &["make", "it"], &["make", "that"], &["sorry", "i", "meant"], &["no", "i", "meant"],
+];
+/// The cues explicit enough to restart a sentence that opens with a pronoun ("I said it, or
+/// rather, I implied it"). After a pronoun, bare "no", "wait", "sorry" or "I mean" are too often
+/// what the speaker means: "I said no, I stand by it", "I am sorry, I can't come".
+const PRONOUN_RESTART_CUES: &[&[&str]] = &[&["sorry", "i", "meant"], &["no", "i", "meant"], &["or", "rather"], &["scratch", "that"]];
+/// Sentence openers that make a repeated first word weak evidence of a restart.
+const PRONOUNS: &[&str] = &[
+    "i", "we", "you", "he", "she", "they", "it", "this", "that", "there", "i'm", "we're", "you're", "he's", "she's",
+    "they're", "it's", "i'll", "we'll", "i've", "we've",
 ];
 /// The longest self-correction that may be removed, cue included.
 const MAX_CORRECTION_DROP: usize = 8;
@@ -36,6 +45,27 @@ fn strip_marker(line: &str) -> (&str, bool) {
     (line, false)
 }
 
+/// Titles, whose full stop comes before a name and doesn't end a sentence ("Dr. Smith"). Not
+/// "St." or "etc.": those can end one, and when in doubt the guard must see a boundary.
+const TITLES: &[&str] = &["mr", "mrs", "ms", "dr", "prof"];
+
+/// Does `chars[i]` end a sentence or clause? Every ". ! ? ; : …" and full-width 。！？ does, with
+/// or without a space after it, except a "." or ":" between digits ("2.5", "2:30") and the full
+/// stop after a title. Erring towards a boundary only ever rejects a correction, never loses text.
+/// `prev` is the word right before it, if any.
+fn ends_clause(chars: &[char], i: usize, prev: Option<&str>) -> bool {
+    match chars[i] {
+        '\u{3002}' | '\u{FF01}' | '\u{FF1F}' | '!' | '?' | ';' | '\u{2026}' => true,
+        c @ ('.' | ':') => {
+            let digit = |j: Option<usize>| j.and_then(|j| chars.get(j)).is_some_and(char::is_ascii_digit);
+            let in_number = digit(i.checked_sub(1)) && digit(Some(i + 1));
+            let title = c == '.' && prev.is_some_and(|w| TITLES.contains(&w));
+            !in_number && !title
+        }
+        _ => false,
+    }
+}
+
 /// Lowercase words, each flagged when it starts a sentence, ignoring punctuation and list markers
 /// ("don't" stays one word).
 fn words_with_starts(text: &str) -> Vec<(String, bool)> {
@@ -55,10 +85,13 @@ fn words_with_starts(text: &str) -> Vec<(String, bool)> {
                 }
                 cur.extend(c.to_lowercase());
             } else {
+                let mut prev = None;
                 if !cur.is_empty() {
-                    out.push((std::mem::take(&mut cur), cur_start));
+                    let w = std::mem::take(&mut cur);
+                    prev = Some(w.clone());
+                    out.push((w, cur_start));
                 }
-                if matches!(c, '.' | '!' | '?') {
+                if ends_clause(&chars, i, prev.as_deref()) {
                     sentence_start = true;
                 }
             }
@@ -111,9 +144,12 @@ fn is_spoken_list(input: &[String], output: &[String], output_text: &str) -> boo
     can[0][0]
 }
 
-/// One run of at most `MAX_CORRECTION_DROP` words, ending in a correction cue, was cut from the
-/// middle of a sentence, with the corrected words after it ("meet at 2, actually 3"). A sentence
-/// that opens with "Sorry," or "Wait," isn't a correction.
+/// One run of at most `MAX_CORRECTION_DROP` words, ending in a correction cue, was cut, with the
+/// corrected words after it ("meet at 2, actually 3"). A run may start a sentence only when the
+/// word after it repeats the run's first word, i.e. the speaker restarted the same phrase ("the
+/// cat, sorry, I meant the dog"); so "I'm sorry, I can't come" and "Sorry, I meant to call" stay.
+/// The run and the words after it stay in one sentence: "I said no. I will appeal." is two
+/// sentences, not a correction.
 fn is_correction(input: &[(String, bool)], output: &[String]) -> bool {
     let gone = input.len().saturating_sub(output.len());
     if gone == 0 || gone > MAX_CORRECTION_DROP {
@@ -121,14 +157,16 @@ fn is_correction(input: &[(String, bool)], output: &[String]) -> bool {
     }
     (0..=input.len() - gone).any(|start| {
         let run: Vec<&str> = input[start..start + gone].iter().map(|(w, _)| w.as_str()).collect();
-        let mid_sentence = !input[start].1;
         let words_after = start + gone < input.len();
+        let same_slot = words_after && input[start].0 == input[start + gone].0;
+        let may_start_here = !input[start].1 || same_slot;
+        let one_sentence = input[start + 1..start + gone].iter().all(|(_, s)| !s) && (!words_after || !input[start + gone].1);
         let rest_matches = input[..start].iter().chain(&input[start + gone..]).map(|(w, _)| w).eq(output.iter());
-        mid_sentence
-            && words_after
-            && rest_matches
-            // A correction replaces something said before the cue: "2, actually" (not a lone "Actually,").
-            && CORRECTION_CUES.iter().any(|cue| run.len() > cue.len() && run[run.len() - cue.len()..].iter().copied().eq(cue.iter().copied()))
+        // A correction replaces something said before the cue: "2, actually" (not a lone "Actually,").
+        let ends_in = |cues: &[&[&str]]| cues.iter().any(|cue| run.len() > cue.len() && run[run.len() - cue.len()..].iter().copied().eq(cue.iter().copied()));
+        let pronoun_restart = input[start].1 && PRONOUNS.contains(&input[start].0.as_str());
+        let cue_ok = if pronoun_restart { ends_in(PRONOUN_RESTART_CUES) } else { ends_in(CORRECTION_CUES) };
+        may_start_here && one_sentence && words_after && rest_matches && cue_ok
     })
 }
 
@@ -217,6 +255,77 @@ mod tests {
         assert!(!check("Please wait, the build is running.", "The build is running."));
         assert!(!check("The answer is no. We'll decline.", "We'll decline."));
         assert!(!check("Let's meet at 2, actually.", "Let's meet at."), "nothing after the cue");
+    }
+
+    #[test]
+    fn allows_a_correction_at_the_start_of_a_sentence() {
+        assert!(check("The cat, sorry, I meant the dog sat on the mat.", "The dog sat on the mat."));
+        assert!(check("The cat, I mean the dog, sat on the mat.", "The dog sat on the mat."));
+        assert!(check("We're done. The red one, no wait, the blue one fits.", "We're done. The blue one fits."));
+        assert!(check("Send it to Tom, no, I meant Sarah.", "Send it to Sarah."));
+        assert!(check("I said it, or rather, I implied it.", "I implied it."));
+    }
+
+    #[test]
+    fn a_pronoun_restart_needs_an_explicit_cue() {
+        assert!(!check("I said no, I stand by my decision.", "I stand by my decision."));
+        assert!(!check("I am sorry, I can't come.", "I can't come."));
+        assert!(!check("I know what I mean, I think.", "I think."));
+        assert!(!check("I can wait, I have time.", "I have time."));
+    }
+
+    #[test]
+    fn a_correction_stays_inside_one_sentence() {
+        // A whole sentence is not a self-correction, even when the next one opens the same way.
+        assert!(!check("I said no. I will appeal.", "I will appeal."));
+        assert!(!check("Let's meet at 2. Actually, 3 works.", "Let's meet at 3 works."));
+        assert!(!check("I said \"no.\" I will appeal.", "I will appeal."));
+        assert!(!check("I said no\u{3002}I will appeal\u{3002}", "I will appeal\u{3002}"));
+        assert!(!check("I said no! I will appeal.", "I will appeal."));
+    }
+
+    #[test]
+    fn a_clause_is_not_a_correction() {
+        assert!(!check("I can wait; I have all afternoon.", "I have all afternoon."));
+        assert!(!check("I can wait: I have all afternoon.", "I have all afternoon."));
+        assert!(!check("I can wait;I have all afternoon.", "I have all afternoon."));
+        assert!(!check("I said no!I will appeal.", "I will appeal."));
+    }
+
+    #[test]
+    fn an_abbreviation_that_ends_a_sentence_still_ends_it() {
+        assert!(!check("We moved to Main St. Actually, we still own the old house.", "We still own the old house."));
+        assert!(!check("We bought tape, etc. I mean it.", "We bought it."));
+    }
+
+    #[test]
+    fn decimals_times_and_abbreviations_dont_end_a_sentence() {
+        assert!(check("Send it to Dr. Smith, no, I mean Dr. Jones.", "Send it to Dr. Jones."));
+        assert!(check("Meet at 2.5, actually 3.", "Meet at 3."));
+        assert!(check("Meet at 2:30, actually 3:00.", "Meet at 3:00."));
+    }
+
+    #[test]
+    fn unicode_cases_match_the_python_guard() {
+        assert!(!check("\u{130}stanbul", "I stanbul"));
+        assert!(check("Let us meet at 2\u{2028}actually 3.", "Let us meet at 3."));
+        assert!(!check("\u{915}\u{93e}", "\u{915}"));
+        assert!(!check("I said no.\u{1c}I will appeal.", "I will appeal."));
+    }
+
+    #[test]
+    fn i_meant_is_a_cue_only_after_sorry_or_no() {
+        assert!(!check("I told him what I meant about the budget.", "I told him about the budget."));
+        assert!(!check("I told him what I meant to say about the budget.", "I told him about the budget."));
+    }
+
+    #[test]
+    fn a_sentence_start_correction_needs_the_same_opening_word_after_the_cue() {
+        // Ordinary apologies and "I mean" at the start of a sentence stay.
+        assert!(!check("I'm sorry, I can't come tonight.", "I can't come tonight."));
+        assert!(!check("Sorry, I meant to call you.", "To call you."));
+        assert!(!check("Oh no, I mean it this time.", "It this time."));
+        assert!(!check("Tom, sorry, Sarah is coming.", "Sarah is coming."), "no matching slot: leave it");
     }
 
     #[test]
