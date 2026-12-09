@@ -63,7 +63,7 @@ Rules (stricter than `training/guard.py`): compare lowercase words, ignoring pun
 - `paste::combo::is_terminal(process_name: &str) -> bool` (true for `SHIFT_INSERT_APPS`).
 - `DictationResult` gains `formatted: FormatOutcome` where `pub enum FormatOutcome { Off, Skipped, Unchanged, Applied, Rejected }` (for logs/insights; never text).
 
-Order in `finish`: transcribe → trim → if formatter set and target app isn't a terminal and text ≤ `MAX_FORMAT_CHARS` (1200): call `format`; use the output when `guard::check(text, &out)` passes → paste.
+Order in `finish`: transcribe → trim → if formatter set and target app isn't a terminal and text ≤ `MAX_FORMAT_CHARS` (1200): call `format`; use the output when `guard::check(text, &out)` passes → paste. `DictationResult.text` is the text actually pasted (history and the correction watcher use it).
 
 - [ ] **Step 1: Failing tests** (fake formatter returning a fixed string):
   - `formatted_text_is_pasted_when_safe` (`"say yes"` → `"say \"yes\""` pasted, outcome `Applied`)
@@ -72,6 +72,7 @@ Order in `finish`: transcribe → trim → if formatter set and target app isn't
   - `terminals_are_never_formatted` (target `windowsterminal.exe` → formatter not called, `Skipped`)
   - `long_dictations_are_not_formatted` (1201 chars → not called)
   - `no_formatter_is_off` (`Off`)
+  - `result_text_is_what_was_pasted` (Applied case: `DictationResult.text` equals the formatted text)
 - [ ] **Step 2:** `cargo test --lib pipeline` → FAIL. **Step 3:** implement. **Step 4:** PASS + full `cargo test --lib`.
 - [ ] **Step 5:** Commit `feat(formatting): optional formatter step before paste`.
 
