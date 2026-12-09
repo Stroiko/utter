@@ -5,7 +5,7 @@ import { copyCards, onCopyCard, type CopyCardData } from "../lib/api";
 const SHOW_FOR_MS = 12_000;
 /** After the mouse leaves. */
 const AFTER_LEAVE_MS = 4_000;
-/** After Copy, long enough to read "Copied". */
+/** After Copy, the check mark shows this long, then the card goes. */
 const AFTER_COPY_MS = 1_000;
 
 /** Shows a dictation that couldn't be pasted, with a Copy button. */
@@ -65,8 +65,23 @@ export function CopyCard() {
     >
       <p className="copycard-text">{card.text}</p>
       <div className="copycard-foot">
-        <button type="button" className="copycard-copy" onClick={copy} disabled={copied} title={error ?? undefined}>
-          {error ? "Couldn't copy" : copied ? "Copied" : "Copy"}
+        <button
+          type="button"
+          className="copycard-copy"
+          onClick={copy}
+          disabled={copied}
+          aria-label={copied ? "Copied" : undefined}
+          title={error ?? undefined}
+        >
+          {error ? (
+            "Couldn't copy"
+          ) : copied ? (
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M5 12.5l4.5 4.5L19 7.5" />
+            </svg>
+          ) : (
+            "Copy"
+          )}
         </button>
       </div>
     </div>

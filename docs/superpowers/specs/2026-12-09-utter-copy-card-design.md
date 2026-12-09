@@ -33,5 +33,5 @@ Checked on real windows (Chrome, Notepad, File Explorer) with a probe:
 Just the dictated text and a Copy button centred below it (no title or hint line, per Kevin). A
 non-focusable, always-on-top window (`copycard`), so the user's app keeps focus. It hides after
 12 s, or 4 s after the mouse leaves it, and stays while hovered. Copy uses a normal clipboard write
-(it shows in Win+V history, since the user asked for it), shows "Copied", then hides. A newer
+(it shows in Win+V history, since the user asked for it), turns the button's label into a check mark, then hides the card 1 s later. A newer
 dictation replaces the card. History still records the dictation, marked not pasted.

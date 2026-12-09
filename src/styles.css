@@ -1674,6 +1674,8 @@ body.copycard-body #root {
 }
 
 .copycard-copy {
+  min-width: 84px;
+  min-height: 30px;
   padding: 5px 18px;
   border: 1px solid var(--honey);
   border-radius: 6px;
@@ -1685,8 +1687,17 @@ body.copycard-body #root {
 }
 
 .copycard-copy:disabled {
-  border-color: var(--line);
-  background: transparent;
-  color: var(--muted);
   cursor: default;
+}
+
+.copycard-copy svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
