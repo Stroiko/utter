@@ -100,6 +100,8 @@ dictionary.
 10. **Word and Outlook may show a formatted dictation in their default web-paste font** rather
     than the font at the cursor (the HTML carries no font styling). Accepted for this build;
     check it by hand, and treat a fix as follow-up work if it looks wrong.
+    *Not checked yet (2026-12-09): Word isn't installed on Kevin's PC, so the scripted Word
+    check (`--word`) has never run.*
 11. Duplicate check is on the normalised trigger (case, punctuation and spacing ignored), so
     "My Email" and "my email." can't both exist.
 
@@ -140,3 +142,8 @@ whether the page refreshes by returned list (like Dictionary) or an event.
     records which font the paste arrived in, for call 10).
   - The script lives in `scripts/` and is run by hand or by the agent, not in `cargo test`.
 - By Kevin at the end: his own voice on the Shure, in Slack and Gmail.
+
+**Result (2026-12-09, commit 9871509):** the full scripted run passed 19 of 19 checks. A first
+attempt stopped at the fourth dictation because the PC was in use (another window took focus and
+a real Ctrl+Win was pressed); Utter left that text on the clipboard instead of pasting, as
+designed. Not covered: Word (not installed), Slack, Gmail, a real microphone.
