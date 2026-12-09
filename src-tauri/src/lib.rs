@@ -12,6 +12,7 @@ pub mod hotkey;
 pub mod paste;
 pub mod pipeline;
 pub mod store;
+pub mod window_frame;
 
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -36,6 +37,12 @@ pub fn run() {
 
     tauri::Builder::default()
         .setup(|app| {
+            // The main window starts hidden so its Windows border never paints; show it once
+            // the border is off.
+            if let Some(main) = app.get_webview_window("main") {
+                window_frame::hide_border(&main);
+                main.show()?;
+            }
             let handle = app.handle().clone();
             app.manage(AppErrors::default());
             let store = Arc::new(open_store(&handle));

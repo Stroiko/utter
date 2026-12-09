@@ -1,12 +1,19 @@
 :root {
-  --ink: #191723;
-  --surface: #211e2c;
-  --line: #322e42;
-  --text: #ede9f5;
-  --muted: #9a94ad;
-  --honey: #f0b44c;
-  --honey-ink: #2a1d05;
-  --danger: #ff8f8f;
+  /* Warm cream (the default theme). */
+  --ink: #f4e7d0; /* page background */
+  --sidebar: #ebdabd;
+  --surface: #faf1e1; /* cards, inputs, dialogs */
+  --line: #e0ccaa;
+  --text: #30261a;
+  --muted: #6e5a3e;
+  --honey: #c47f17;
+  --honey-soft: #edd3a2;
+  --honey-text: #8a5608; /* honey as text: readable on cream */
+  --honey-ink: #3a2405;
+  --danger: #b3261e;
+  --danger-surface: #f8e0da;
+  --scrollbar: #d6bf98;
+  --scrollbar-hover: #bfa275;
 
   --step--1: 13px;
   --step-0: 15px;
@@ -14,14 +21,41 @@
   --step-3: 30px;
   --step-5: 46px;
 
-  color-scheme: dark;
+  color-scheme: light;
   font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  /* Dark text on cream reads thin at the regular weight; Segoe UI Variable has in-between weights. */
+  font-weight: 520;
   font-size: var(--step-0);
   line-height: 1.5;
 }
 
 * {
   box-sizing: border-box;
+}
+
+/* Scrollbars in the theme's colours instead of the default white bar. */
+::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: var(--scrollbar) padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-hover) padding-box;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
 }
 
 html,
@@ -65,16 +99,18 @@ input {
   display: flex;
   flex-direction: column;
   gap: 24px;
-  padding: 22px 14px 18px;
-  background: var(--surface);
+  padding: 0 14px 18px;
+  background: var(--sidebar);
   border-right: 1px solid var(--line);
 }
 
+/* Level with the 40 px title strip, and part of the window's drag area. */
 .wordmark {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 10px;
+  height: 56px;
+  padding: 8px 10px 0;
   font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif;
   font-size: var(--step-1);
   font-weight: 650;
@@ -135,8 +171,9 @@ input {
 }
 
 .nav-item[aria-current="page"] {
-  color: var(--text);
-  background: var(--line);
+  color: var(--honey-ink);
+  background: var(--honey-soft);
+  font-weight: 600;
 }
 
 .sidebar-foot {
@@ -149,8 +186,68 @@ input {
 /* Pages */
 
 .main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.main-body {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 44px 56px 64px;
+  padding: 4px 56px 64px;
+}
+
+/* Own title bar: the Windows frame is hidden (see window_frame.rs). */
+
+.titlebar {
+  display: flex;
+  flex: none;
+  height: 40px;
+}
+
+.titlebar-drag {
+  flex: 1;
+}
+
+.titlebar-buttons {
+  display: flex;
+}
+
+.titlebar-button {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: default;
+}
+
+.titlebar-button svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.titlebar-button:hover {
+  background: var(--line);
+  color: var(--text);
+}
+
+.titlebar-close:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+
+.titlebar-button:focus-visible {
+  outline-offset: -2px;
 }
 
 .page {
@@ -329,8 +426,8 @@ input {
 }
 
 .btn-danger {
-  background: #5b3440;
-  color: var(--text);
+  background: var(--danger);
+  color: #fff;
 }
 
 /* Home */
@@ -445,7 +542,7 @@ input {
 
 .tag-honey {
   border-color: var(--honey);
-  color: var(--honey);
+  color: var(--honey-text);
 }
 
 .entry-actions {
@@ -501,7 +598,7 @@ input {
 
 .entry-notice {
   margin: 8px 0 0;
-  color: var(--honey);
+  color: var(--honey-text);
   font-size: var(--step--1);
 }
 
@@ -518,7 +615,7 @@ input {
 }
 
 .retry-label {
-  color: var(--honey);
+  color: var(--honey-text);
   font-weight: 600;
 }
 
@@ -658,7 +755,7 @@ input {
 }
 
 .dialog::backdrop {
-  background: rgb(10 9 15 / 0.6);
+  background: rgb(48 38 26 / 0.35);
 }
 
 .dialog h2 {
@@ -711,9 +808,9 @@ input {
   max-width: 640px;
   margin-bottom: 28px;
   padding: 12px 14px;
-  border: 1px solid #5b3440;
+  border: 1px solid var(--danger);
   border-radius: 10px;
-  background: #2b1d26;
+  background: var(--danger-surface);
   color: var(--text);
 }
 
@@ -758,8 +855,8 @@ input {
   .sidebar-foot {
     display: none;
   }
-  .main {
-    padding: 28px 16px 48px;
+  .main-body {
+    padding: 4px 16px 48px;
   }
   .page.home {
     grid-template-columns: 1fr;
@@ -819,7 +916,7 @@ body.suggest-body #root {
 }
 
 .suggest-title strong {
-  color: var(--honey);
+  color: var(--honey-text);
 }
 
 .suggest-detail {
@@ -872,15 +969,16 @@ body.indicator-body #root {
   gap: 4px;
   height: 100%;
   border-radius: 999px;
+  /* Fixed dark look whatever the theme: it floats over other apps. */
   background: rgba(25, 23, 35, 0.92);
-  border: 1px solid var(--line);
+  border: 1px solid #322e42;
 }
 
 .indicator-bar {
   width: 4px;
   height: 18px;
   border-radius: 2px;
-  background: var(--honey);
+  background: #f0b44c;
   transform-origin: center;
   transition: transform 60ms linear;
 }
@@ -889,7 +987,7 @@ body.indicator-body #root {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--honey);
+  background: #f0b44c;
   animation: indicator-pulse 0.9s ease-in-out infinite;
 }
 
