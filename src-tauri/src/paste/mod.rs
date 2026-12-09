@@ -51,6 +51,10 @@ pub trait Clipboard {
     fn set_text(&mut self, s: &str) -> anyhow::Result<()>;
     /// Both formats at once: apps that take formatting read `html`, the rest read `plain`.
     fn set_html(&mut self, html: &str, plain: &str) -> anyhow::Result<()>;
+    /// Puts back text the user had on the clipboard, exactly as it was read.
+    fn restore_text(&mut self, s: &str) -> anyhow::Result<()> {
+        self.set_text(s)
+    }
 }
 
 pub trait KeySender {
@@ -103,7 +107,7 @@ impl<C: Clipboard + Send, K: KeySender + Send> Paster for ClipboardPaster<C, K> 
         }
         if let Some(prev) = previous {
             std::thread::sleep(self.restore_delay);
-            self.clipboard.set_text(&prev)?;
+            self.clipboard.restore_text(&prev)?;
         }
         Ok(PasteOutcome::Pasted)
     }
@@ -113,8 +117,9 @@ pub const DEFAULT_RESTORE_DELAY: Duration = Duration::from_millis(250);
 const MODIFIER_RELEASE_TIMEOUT: Duration = Duration::from_millis(1000);
 
 /// The real Windows clipboard. Our writes are kept out of clipboard history (Win+V) and cloud
-/// clipboard sync, so dictations don't pile up there. Plain text gets Windows line breaks here,
-/// and only here: everything before the clipboard (history, the HTML) keeps `\n`.
+/// clipboard sync, so dictations don't pile up there. Plain text Utter pastes gets Windows line
+/// breaks here, and only here: everything before the clipboard (history, the HTML) keeps `\n`.
+/// The user's own text is deliberately put back raw (`restore_text`), exactly as it was read.
 pub struct SystemClipboard(arboard::Clipboard);
 
 impl SystemClipboard {
@@ -134,6 +139,10 @@ impl Clipboard for SystemClipboard {
     fn set_html(&mut self, html: &str, plain: &str) -> anyhow::Result<()> {
         use arboard::SetExtWindows;
         Ok(self.0.set().exclude_from_history().exclude_from_cloud().html(Cow::Borrowed(html), Some(crlf(plain)))?)
+    }
+    fn restore_text(&mut self, s: &str) -> anyhow::Result<()> {
+        use arboard::SetExtWindows;
+        Ok(self.0.set().exclude_from_history().exclude_from_cloud().text(s)?)
     }
 }
 
@@ -339,6 +348,42 @@ mod tests {
         let (mut p, log) = paster(Some("old"));
         assert_eq!(p.paste(&Payload::plain("hello"), &target("notepad.exe")).unwrap(), PasteOutcome::Pasted);
         assert_eq!(*log.lock().unwrap(), vec!["get", "set(hello)", "send(CtrlV)", "set(old)"]);
+    }
+
+    /// Logs which method wrote what, so a test can tell the paste from the restore.
+    struct SpyClipboard {
+        log: Log,
+        content: Option<String>,
+    }
+    impl Clipboard for SpyClipboard {
+        fn get_text(&mut self) -> Option<String> {
+            self.content.clone()
+        }
+        fn set_text(&mut self, s: &str) -> anyhow::Result<()> {
+            self.log.lock().unwrap().push(format!("set_text({s:?})"));
+            Ok(())
+        }
+        fn set_html(&mut self, html: &str, plain: &str) -> anyhow::Result<()> {
+            self.log.lock().unwrap().push(format!("set_html({html:?}, {plain:?})"));
+            Ok(())
+        }
+        fn restore_text(&mut self, s: &str) -> anyhow::Result<()> {
+            self.log.lock().unwrap().push(format!("restore_text({s:?})"));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn previous_text_is_put_back_through_restore_text() {
+        let log: Log = Default::default();
+        let keys = FakeKeys { log: log.clone(), foreground: NOTEPAD, modifiers_released: true, send_ok: true };
+        let clipboard = SpyClipboard { log: log.clone(), content: Some("copied\nfrom an LF file".into()) };
+        let mut p = ClipboardPaster::new(clipboard, keys, Duration::ZERO);
+        assert_eq!(p.paste(&Payload::plain("hello"), &target("notepad.exe")).unwrap(), PasteOutcome::Pasted);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![r#"set_text("hello")"#, "send(CtrlV)", r#"restore_text("copied\nfrom an LF file")"#]
+        );
     }
 
     #[test]
