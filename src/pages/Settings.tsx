@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Appearance } from "../components/Appearance";
 import { mics as micApi, settings as api, type Mics, type Settings as SettingsData } from "../lib/api";
 
 export function Settings() {
@@ -61,6 +62,8 @@ export function Settings() {
       <header className="page-head">
         <h1>Settings</h1>
       </header>
+
+      <Appearance />
 
       <h2 className="settings-section">Microphone</h2>
       <div className="setting">

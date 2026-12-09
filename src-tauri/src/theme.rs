@@ -109,7 +109,7 @@ pub fn presets() -> Vec<PresetInfo> {
         .collect()
 }
 
-fn fixed(pairs: [(&'static str, &str); 16]) -> Tokens {
+fn fixed(pairs: [(&'static str, &str); 17]) -> Tokens {
     Tokens(pairs.iter().map(|(n, v)| (*n, v.to_string())).collect())
 }
 
@@ -132,6 +132,7 @@ fn cream() -> Tokens {
         ("--scrollbar", "#d6bf98"),
         ("--scrollbar-hover", "#bfa275"),
         ("--focus", "#c47f17"),
+        ("--scheme", "light"),
     ])
 }
 
@@ -154,6 +155,7 @@ fn dark() -> Tokens {
         ("--scrollbar", "#3a3550"),
         ("--scrollbar-hover", "#4d4766"),
         ("--focus", "#f0b44c"),
+        ("--scheme", "dark"),
     ])
 }
 
@@ -209,6 +211,7 @@ fn derive(primary: Rgb, page: Rgb, sidebar: Option<Rgb>) -> Tokens {
         ("--scrollbar", page.mix(text, 0.2).hex()),
         ("--scrollbar-hover", page.mix(text, 0.32).hex()),
         ("--focus", until_readable(primary, text, &[page]).hex()),
+        ("--scheme", (if light { "light" } else { "dark" }).to_string()),
     ])
 }
 
@@ -343,6 +346,14 @@ mod tests {
             assert_ne!(t.get("--surface"), t.get("--ink"), "{secondary}");
             assert_ne!(t.get("--line"), t.get("--ink"), "{secondary}");
         }
+    }
+
+    #[test]
+    fn scheme_follows_the_page() {
+        assert_eq!(tokens(&Theme::default()).get("--scheme"), Some("light"));
+        assert_eq!(tokens(&Theme::Preset { id: "midnight".into() }).get("--scheme"), Some("dark"));
+        assert_eq!(tokens(&custom("#c47f17", "#ffffff", None)).get("--scheme"), Some("light"));
+        assert_eq!(tokens(&custom("#c47f17", "#000000", None)).get("--scheme"), Some("dark"));
     }
 
     #[test]
