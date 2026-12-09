@@ -160,7 +160,7 @@ mod tests {
         let mut rows = Vec::new();
         for (i, (text, ms)) in [("one two three", 30_000u64), ("four five six seven", 45_000)].into_iter().enumerate() {
             let at = NOW - i as i64 * DAY;
-            s.add_dictation(&NewDictation { created_at: at, text, app: None, audio_ms: ms, asr_ms: 1, pasted: true }).unwrap();
+            s.add_dictation(&NewDictation { created_at: at, text, app: None, audio_ms: ms, asr_ms: 1, pasted: true, spoken: None }).unwrap();
             rows.push(InsightRow { audio_ms: ms, ..row(at, text, None) });
         }
         let home = s.stats(NOW, 0).unwrap();

@@ -100,6 +100,9 @@ pub fn history_set_testing(db: Db, id: i64, on: bool, reference: Option<String>)
 /// Re-transcribes a dictation's saved audio with the current dictionary. Runs off the UI thread.
 #[tauri::command(async)]
 pub fn history_retry(db: Db, engine: State<Engine>, id: i64) -> Result<String, String> {
+    if db.dictation(id).map_err(err)?.is_some_and(|e| e.snippet) {
+        return Err(history::SNIPPET_ROW.to_string());
+    }
     let file = db.audio_file(id).map_err(err)?.ok_or("No saved audio for this dictation")?;
     let samples = wav::read_16k_mono(&audio_dir().join(file)).map_err(err)?;
     engine.retranscribe(samples).map_err(err)

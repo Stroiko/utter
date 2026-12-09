@@ -49,6 +49,7 @@ const MIGRATIONS: &[&str] = &[
         doc         TEXT NOT NULL,
         added_at    INTEGER NOT NULL
     );",
+    "ALTER TABLE dictations ADD COLUMN spoken TEXT;",
 ];
 
 /// Where Utter keeps its database and saved audio: `UTTER_DATA_DIR` if set (e.g. a clean demo

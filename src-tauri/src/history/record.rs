@@ -12,6 +12,8 @@ pub struct Finished<'a> {
     pub audio_ms: u64,
     pub asr_ms: u64,
     pub pasted: bool,
+    /// The transcript before snippets expanded, when one fired (then `text` is the pasted result).
+    pub spoken: Option<&'a str>,
     /// 16 kHz mono.
     pub samples: &'a [f32],
 }
@@ -24,7 +26,7 @@ pub(crate) fn audio_file_name(id: i64) -> String {
 /// Adds the dictation to history. When audio saving is on, also writes `<id>.wav` into
 /// `audio_dir`; if that fails, the error is logged and the row is kept without audio.
 pub fn record(store: &Store, audio_dir: &Path, f: &Finished, now: i64) -> anyhow::Result<HistoryEntry> {
-    let id = store.add_dictation(&NewDictation { created_at: now, text: f.text, app: f.app, audio_ms: f.audio_ms, asr_ms: f.asr_ms, pasted: f.pasted })?;
+    let id = store.add_dictation(&NewDictation { created_at: now, text: f.text, app: f.app, audio_ms: f.audio_ms, asr_ms: f.asr_ms, pasted: f.pasted, spoken: f.spoken })?;
     if store.save_audio()? {
         let name = audio_file_name(id);
         let written = std::fs::create_dir_all(audio_dir).map_err(anyhow::Error::from).and_then(|_| wav::write_16k_mono(&audio_dir.join(&name), f.samples));
@@ -57,7 +59,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn finished(samples: &[f32]) -> Finished<'_> {
-        Finished { text: "Ship the Medusa build.", app: Some("slack.exe"), audio_ms: 1000, asr_ms: 40, pasted: true, samples }
+        Finished { text: "Ship the Medusa build.", app: Some("slack.exe"), audio_ms: 1000, asr_ms: 40, pasted: true, spoken: None, samples }
     }
 
     #[test]
@@ -96,5 +98,16 @@ pub(crate) mod tests {
         assert!(!e.has_audio);
         assert_eq!(s.history(None, 10).unwrap().len(), 1);
         std::fs::remove_file(&dir.0).unwrap();
+    }
+
+    #[test]
+    fn record_passes_spoken_through() {
+        let dir = TempDir::new("rec-spoken");
+        let s = Store::open_in_memory().unwrap();
+        let f = Finished { spoken: Some("My email."), text: "me@example.com is my address, write any time.", ..finished(&[0.1; 160]) };
+        let e = record(&s, &dir.0, &f, 100).unwrap();
+        assert!(e.snippet);
+        assert_eq!(e.words, 2);
+        assert_eq!(e.text, "me@example.com is my address, write any time.");
     }
 }

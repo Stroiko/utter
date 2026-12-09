@@ -134,7 +134,7 @@ mod tests {
 
     fn setup(text: &str) -> (Store, i64, Suggestions, Declined) {
         let store = Store::open_in_memory().unwrap();
-        let id = store.add_dictation(&NewDictation { created_at: 1, text, app: None, audio_ms: 1, asr_ms: 1, pasted: true }).unwrap();
+        let id = store.add_dictation(&NewDictation { created_at: 1, text, app: None, audio_ms: 1, asr_ms: 1, pasted: true, spoken: None }).unwrap();
         let declined = Declined::default();
         (store, id, Suggestions::new(declined.clone()), declined)
     }

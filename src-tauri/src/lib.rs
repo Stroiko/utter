@@ -237,7 +237,7 @@ fn dictionary_words(store: &Store) -> Vec<String> {
 
 /// Adds a finished dictation to history (after the paste, so it never delays it) and tells the UI.
 fn record_history(app: &AppHandle, store: &Store, audio_dir: &Path, r: &DictationResult) -> Option<HistoryEntry> {
-    let finished = history::Finished { text: &r.text, app: r.app.as_deref(), audio_ms: r.audio_ms, asr_ms: r.asr_ms, pasted: r.pasted, samples: &r.samples };
+    let finished = history::Finished { text: &r.text, app: r.app.as_deref(), audio_ms: r.audio_ms, asr_ms: r.asr_ms, pasted: r.pasted, spoken: None, samples: &r.samples };
     match history::record(store, audio_dir, &finished, unix_now()) {
         Ok(entry) => {
             log::info!("history: recorded #{} ({} words, audio saved: {})", entry.id, entry.words, if entry.has_audio { "yes" } else { "no" });
