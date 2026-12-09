@@ -2066,3 +2066,11 @@ body.copycard-body #root {
 .shortcut-reset:hover {
   text-decoration: underline;
 }
+
+/* Settings > Updates */
+
+.update-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+}

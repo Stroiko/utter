@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use serde::Serialize;
 
@@ -545,4 +545,56 @@ pub fn autostart_set(on: bool) -> Result<bool, String> {
 #[tauri::command]
 pub fn launched_at_login(login: State<crate::autostart::LoginLaunch>) -> bool {
     login.0
+}
+
+// ---- Check for updates (only when the user clicks) ----
+
+/// Asks GitHub for the latest release.
+#[tauri::command]
+pub async fn update_check() -> Result<crate::updates::UpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let release = crate::updates::fetch_latest()?;
+        let info = crate::updates::info(release.as_ref());
+        log::info!("updates: checked ({})", if info.newer { "newer version available" } else { "up to date" });
+        Ok::<_, anyhow::Error>(info)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
+}
+
+/// Downloads the latest release's installer, checks it, starts it, and quits so it can replace
+/// Utter. Asks GitHub again rather than trusting what the page shows.
+#[tauri::command]
+pub async fn update_install(app: AppHandle) -> Result<(), String> {
+    let path = tauri::async_runtime::spawn_blocking(|| {
+        let release = crate::updates::fetch_latest()?.ok_or_else(|| anyhow::anyhow!("no release is published yet"))?;
+        anyhow::ensure!(crate::updates::is_newer(&release.version, crate::updates::CURRENT), "Utter is already up to date");
+        let installer = release
+            .installer
+            .ok_or_else(|| anyhow::anyhow!("this release has no single Windows installer; download it from the release page"))?;
+        crate::updates::download(&installer)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)?;
+    std::process::Command::new(&path).spawn().map_err(|e| format!("couldn't start the installer: {e}"))?;
+    log::info!("updates: installer started; quitting");
+    // The cleanup model's server runs from the install folder; stop it so the installer can replace it.
+    if let Some(fm) = app.try_state::<Arc<crate::formatting::manager::FormattingManager>>() {
+        fm.shutdown();
+    }
+    app.exit(0);
+    Ok(())
+}
+
+/// Opens the release page in the default browser. Only GitHub release pages.
+#[tauri::command]
+pub fn update_open_notes(url: String) -> Result<(), String> {
+    let ok = url.starts_with("https://github.com/") && url.contains("/releases/") && !url.contains(['"', ' ', '\n']);
+    if !ok {
+        return Err("not a release page".into());
+    }
+    std::process::Command::new("explorer").arg(&url).spawn().map_err(|e| e.to_string())?;
+    Ok(())
 }
