@@ -76,6 +76,10 @@ const { values: opts } = parseArgs({
   },
 });
 
+/** Ends the run early after a FAIL that is already recorded: no more key presses, straight to
+ * shutdown. (Declared up here: `main` runs before the end of the file is evaluated.) */
+class StopRun extends Error {}
+
 const results = [];
 const shotsTaken = [];
 /** Clips actually dictated (hotkey sent), in order. */
@@ -170,7 +174,8 @@ async function main() {
     section("Home");
     await checkHome(page, shotsDir);
   } catch (e) {
-    check("run finished", false, e.message);
+    if (e instanceof StopRun) console.log(`\nStopping early: ${e.message}`);
+    else check("run finished", false, e.message);
   } finally {
     // 8. Close everything this script opened.
     section("Shutting down");
@@ -444,7 +449,8 @@ async function dictateIntoEdge(edge, title, clip, c, currentWav) {
   if (!got) {
     check(name, false, `nothing arrived within ${PASTE_TIMEOUT_MS / 1000} s`);
     for (const l of app.lines.slice(mark)) note(`app: ${l}`);
-    return;
+    // A late paste could land in the next case's box: press nothing more, go straight to shutdown.
+    throw new StopRun(`no paste arrived for ${clip.name}.wav, so no more keys are pressed; the remaining checks are skipped.`);
   }
   const problems = c.problems(got);
   const readBack = c.target === "#plain" ? got.value : got.html;

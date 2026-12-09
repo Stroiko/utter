@@ -38,7 +38,12 @@ for about a minute**: don't type, click or dictate until it says it's done. It o
 and reads back what Utter pasted into a plain `<textarea>` and a formatted `contenteditable` box.
 Before every key press it checks the Edge test window really is the foreground window; if it isn't
 (and one attempt to bring it forward fails), the run stops without pressing anything rather than
-paste into a window you're using. Afterwards it checks the Home page: one history row per
+paste into a window you're using. That check happens at key-down, not again while the keys are
+held or when the text is pasted. The paste itself is covered by Utter: if focus has moved away from
+the window that was in front at key-down, it leaves the text on the clipboard instead of pasting.
+So **don't touch the PC until the run has finished**. If a paste doesn't arrive within 20 s, the
+run records the failure, presses nothing more and goes straight to shutting down (a late paste could
+otherwise land in the next box). Afterwards it checks the Home page: one history row per
 dictation, the snippet tag on the rows where a snippet fired, and that Total words counts what was
 said, not what was pasted. **It overwrites the clipboard**: Utter puts back text it found there,
 but anything else (an image, copied files) is lost.
