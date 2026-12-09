@@ -144,3 +144,34 @@ export interface Mics {
 export const mics = {
   list: () => invoke<Mics>("mic_list"),
 };
+
+/** primary = accent, secondary = page background, tertiary = sidebar (null/empty: worked out). */
+export type Theme =
+  | { kind: "preset"; id: string }
+  | { kind: "custom"; primary: string; secondary: string; tertiary: string | null };
+
+export interface PresetInfo {
+  id: string;
+  name: string;
+  /** primary, secondary, tertiary */
+  swatches: [string, string, string];
+}
+
+/** CSS custom properties, e.g. ["--ink", "#f4e7d0"]. */
+export type ThemeTokens = [string, string][];
+
+export interface ThemeState {
+  theme: Theme;
+  tokens: ThemeTokens;
+  presets: PresetInfo[];
+}
+
+export const themes = {
+  get: () => invoke<ThemeState>("theme_get"),
+  set: (theme: Theme) => invoke<ThemeState>("theme_set", { theme }),
+};
+
+/** The theme changed (in any window). */
+export function onThemeChanged(handler: (tokens: ThemeTokens) => void): Promise<UnlistenFn> {
+  return listen<ThemeTokens>("utter://theme", (e) => handler(e.payload));
+}

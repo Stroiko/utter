@@ -12,6 +12,7 @@ pub mod hotkey;
 pub mod paste;
 pub mod pipeline;
 pub mod store;
+pub mod theme;
 pub mod window_frame;
 
 use std::path::Path;
@@ -37,15 +38,23 @@ pub fn run() {
 
     tauri::Builder::default()
         .setup(|app| {
-            // The main window starts hidden so its Windows border never paints; show it once
-            // the border is off.
-            if let Some(main) = app.get_webview_window("main") {
-                window_frame::hide_border(&main);
-                main.show()?;
-            }
             let handle = app.handle().clone();
             app.manage(AppErrors::default());
             let store = Arc::new(open_store(&handle));
+            // The main window starts hidden so neither its Windows border nor the wrong theme
+            // colour ever paints. The page shows it once the theme's colours are applied; this
+            // timer is the fallback if that never happens.
+            if let Some(main) = app.get_webview_window("main") {
+                window_frame::hide_border(&main, theme::page_color(&store.theme()));
+                apply_window_theme(&handle, &store.theme());
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(2500));
+                    if !main.is_visible().unwrap_or(true) {
+                        log::warn!("window: page didn't show itself; showing it anyway");
+                        let _ = main.show();
+                    }
+                });
+            }
             app.manage(store.clone());
             let (work_tx, work_rx) = mpsc::channel::<Work>();
             let engine = Engine::new(work_tx.clone());
@@ -88,12 +97,24 @@ pub fn run() {
             commands::settings_set_mic,
             commands::settings_set_show_indicator,
             commands::mic_list,
+            commands::theme_get,
+            commands::theme_set,
             commands::suggestion_current,
             commands::suggestion_accept,
             commands::suggestion_dismiss
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// The theme's page colour on the main window's frame strip and background (seen before the page
+/// paints and while resizing).
+pub(crate) fn apply_window_theme(app: &AppHandle, theme: &theme::Theme) {
+    let page = theme::page_color(theme);
+    if let Some(main) = app.get_webview_window("main") {
+        window_frame::set_caption(&main, page);
+        let _ = main.set_background_color(Some(tauri::window::Color(page.0, page.1, page.2, 255)));
+    }
 }
 
 /// Opens the local database. If that fails (disk full, permissions), Utter still dictates with an

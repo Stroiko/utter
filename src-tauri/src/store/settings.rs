@@ -9,6 +9,7 @@ const LEARN_CORRECTIONS: &str = "learn_corrections";
 const MIC_DEVICE: &str = "mic_device";
 const MIC_DEVICE_NAME: &str = "mic_device_name";
 const SHOW_INDICATOR: &str = "show_indicator";
+const THEME: &str = "theme";
 
 impl Store {
     fn setting(&self, key: &str) -> anyhow::Result<Option<String>> {
@@ -73,6 +74,20 @@ impl Store {
     pub fn set_show_indicator(&self, on: bool) -> anyhow::Result<()> {
         self.set_setting(SHOW_INDICATOR, if on { "1" } else { "0" })
     }
+
+    /// The chosen theme. Cream if none was chosen or what's stored can't be read.
+    pub fn theme(&self) -> crate::theme::Theme {
+        self.setting(THEME)
+            .ok()
+            .flatten()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .filter(crate::theme::is_valid)
+            .unwrap_or_default()
+    }
+
+    pub fn set_theme(&self, theme: &crate::theme::Theme) -> anyhow::Result<()> {
+        self.set_setting(THEME, &serde_json::to_string(theme)?)
+    }
 }
 
 #[cfg(test)]
@@ -112,6 +127,27 @@ mod tests {
         assert!(!s.show_indicator().unwrap());
         s.set_show_indicator(true).unwrap();
         assert!(s.show_indicator().unwrap());
+    }
+
+    #[test]
+    fn theme_defaults_to_cream_and_roundtrips() {
+        use crate::theme::Theme;
+        let s = Store::open_in_memory().unwrap();
+        assert_eq!(s.theme(), Theme::default());
+        let custom = Theme::Custom { primary: "#ff0000".into(), secondary: "#101010".into(), tertiary: None };
+        s.set_theme(&custom).unwrap();
+        assert_eq!(s.theme(), custom);
+        s.set_theme(&Theme::Preset { id: "dark".into() }).unwrap();
+        assert_eq!(s.theme(), Theme::Preset { id: "dark".into() });
+    }
+
+    #[test]
+    fn garbled_stored_theme_falls_back_to_cream() {
+        let s = Store::open_in_memory().unwrap();
+        s.set_setting("theme", "{not json").unwrap();
+        assert_eq!(s.theme(), crate::theme::Theme::default());
+        s.set_setting("theme", r##"{"kind":"custom","primary":"#fff","secondary":"#000000","tertiary":null}"##).unwrap();
+        assert_eq!(s.theme(), crate::theme::Theme::default(), "valid JSON, bad colour");
     }
 
     #[test]

@@ -205,3 +205,36 @@ pub fn suggestion_dismiss(app: AppHandle, suggestions: State<Suggestions>, id: u
         log::info!("corrections: suggestion #{id} declined");
     }
 }
+
+#[derive(Serialize)]
+pub struct ThemeState {
+    pub theme: crate::theme::Theme,
+    /// CSS custom properties for the windows to apply.
+    pub tokens: crate::theme::Tokens,
+    pub presets: Vec<crate::theme::PresetInfo>,
+}
+
+fn theme_state(theme: crate::theme::Theme) -> ThemeState {
+    let tokens = crate::theme::tokens(&theme);
+    ThemeState { theme, tokens, presets: crate::theme::presets() }
+}
+
+#[tauri::command]
+pub fn theme_get(db: Db) -> ThemeState {
+    theme_state(db.theme())
+}
+
+/// Saves and applies a theme: the window frame and background now, and every window's colours
+/// through `utter://theme`.
+#[tauri::command]
+pub fn theme_set(app: AppHandle, db: Db, theme: crate::theme::Theme) -> Result<ThemeState, String> {
+    if !crate::theme::is_valid(&theme) {
+        return Err("That theme couldn't be used. Pick another one.".into());
+    }
+    db.set_theme(&theme).map_err(err)?;
+    let state = theme_state(theme);
+    crate::apply_window_theme(&app, &state.theme);
+    let _ = app.emit("utter://theme", &state.tokens);
+    log::info!("settings: theme changed");
+    Ok(state)
+}

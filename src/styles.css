@@ -9,8 +9,12 @@
   --honey: #c47f17;
   --honey-soft: #edd3a2;
   --honey-text: #8a5608; /* honey as text: readable on cream */
-  --honey-ink: #3a2405;
+  --honey-ink: #2e1c03;
+  --honey-soft-text: #2e1c03;
+  --focus: #c47f17;
+  --scheme: light;
   --danger: #b3261e;
+  --danger-ink: #ffffff;
   --danger-surface: #f8e0da;
   --scrollbar: #d6bf98;
   --scrollbar-hover: #bfa275;
@@ -21,7 +25,7 @@
   --step-3: 30px;
   --step-5: 46px;
 
-  color-scheme: light;
+  color-scheme: var(--scheme);
   font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   /* Dark text on cream reads thin at the regular weight; Segoe UI Variable has in-between weights. */
   font-weight: 520;
@@ -74,7 +78,7 @@ input {
 }
 
 :focus-visible {
-  outline: 2px solid var(--honey);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -171,7 +175,7 @@ input {
 }
 
 .nav-item[aria-current="page"] {
-  color: var(--honey-ink);
+  color: var(--honey-soft-text);
   background: var(--honey-soft);
   font-weight: 600;
 }
@@ -427,7 +431,7 @@ input {
 
 .btn-danger {
   background: var(--danger);
-  color: #fff;
+  color: var(--danger-ink);
 }
 
 /* Home */
@@ -755,7 +759,7 @@ input {
 }
 
 .dialog::backdrop {
-  background: rgb(48 38 26 / 0.35);
+  background: rgb(0 0 0 / 0.35);
 }
 
 .dialog h2 {
@@ -1025,4 +1029,98 @@ body.indicator-body #root {
 
 .setting-select:focus-visible {
   border-color: var(--honey);
+}
+
+/* Settings > Appearance */
+
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+  gap: 10px;
+  max-width: 640px;
+}
+
+.theme-card {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.theme-card:hover {
+  border-color: var(--muted);
+}
+
+.theme-card[aria-checked="true"] {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px var(--focus);
+}
+
+.theme-swatches {
+  display: flex;
+}
+
+.theme-swatches i {
+  width: 22px;
+  height: 22px;
+  margin-right: -6px;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+.theme-swatch-auto {
+  background: repeating-linear-gradient(45deg, var(--line) 0 3px, transparent 3px 6px) !important;
+}
+
+.theme-custom {
+  display: grid;
+  gap: 10px;
+  max-width: 640px;
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.theme-color {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.theme-color input[type="color"] {
+  width: 40px;
+  height: 30px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--ink);
+  cursor: pointer;
+}
+
+.theme-color input[type="color"]:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.theme-color small {
+  margin-left: 4px;
+  color: var(--muted);
+}
+
+.theme-auto {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 14px;
+  color: var(--muted);
 }
