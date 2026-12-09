@@ -62,7 +62,7 @@ pub fn run() {
             let events = handle.clone();
             let formatting = formatting::manager::FormattingManager::new(
                 store.clone(),
-                formatting::client::server_exe(&app.path().resource_dir()?),
+                formatting::client::server_exe(&app.path().resource_dir().unwrap_or_default()),
                 Box::new(move |status| {
                     let _ = events.emit("utter://formatting", status);
                 }),

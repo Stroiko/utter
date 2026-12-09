@@ -3,7 +3,7 @@
 //! so neither Settings nor a dictation ever waits on it.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -21,7 +21,8 @@ pub enum ModelState {
     Ready,
     Starting,
     Running,
-    Error { message: String },
+    /// `model_present`: Retry should restart the model rather than download it again.
+    Error { message: String, model_present: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -42,6 +43,9 @@ pub struct FormattingManager {
     server: Mutex<Option<CleanupServer>>,
     state: Mutex<ModelState>,
     cancel: AtomicBool,
+    /// Bumped on every start and stop, so a server that finishes loading after the user switched
+    /// off (or on again) is discarded instead of running twice.
+    generation: AtomicU64,
     notify: Notify,
 }
 
@@ -49,10 +53,25 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn error(message: impl Into<String>) -> ModelState {
+    ModelState::Error { message: message.into(), model_present: model::is_ready() }
+}
+
+fn idle() -> ModelState {
+    if model::is_ready() { ModelState::Ready } else { ModelState::Missing }
+}
+
 impl FormattingManager {
     pub fn new(store: Arc<Store>, exe: PathBuf, notify: Notify) -> Arc<Self> {
-        let state = if model::is_ready() { ModelState::Ready } else { ModelState::Missing };
-        Arc::new(Self { store, exe, server: Mutex::new(None), state: Mutex::new(state), cancel: AtomicBool::new(false), notify })
+        Arc::new(Self {
+            store,
+            exe,
+            server: Mutex::new(None),
+            state: Mutex::new(idle()),
+            cancel: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            notify,
+        })
     }
 
     pub fn status(&self) -> FormattingStatus {
@@ -69,6 +88,10 @@ impl FormattingManager {
         (self.notify)(self.status());
     }
 
+    fn downloading(&self) -> bool {
+        matches!(*lock(&self.state), ModelState::Downloading { .. })
+    }
+
     /// At app start: bring the server up if the user left smart formatting on.
     pub fn resume(self: &Arc<Self>) {
         if self.store.smart_formatting().unwrap_or(false) && model::is_ready() {
@@ -76,35 +99,36 @@ impl FormattingManager {
         }
     }
 
+    /// On: start the model if it's downloaded (also how Retry restarts it). Off: stop it.
     pub fn set_enabled(self: &Arc<Self>, on: bool) -> anyhow::Result<()> {
         self.store.set_smart_formatting(on)?;
         log::info!("formatting: {}", if on { "on" } else { "off" });
-        if on {
-            if model::is_ready() {
-                self.start_server();
-            } else {
-                (self.notify)(self.status());
-            }
-        } else {
+        if on && model::is_ready() {
+            self.start_server();
+        } else if !on {
             self.stop_server();
+        } else {
+            (self.notify)(self.status());
         }
         Ok(())
     }
 
     fn start_server(self: &Arc<Self>) {
-        if lock(&self.server).is_some() || matches!(*lock(&self.state), ModelState::Starting) {
+        if lock(&self.server).is_some() || matches!(*lock(&self.state), ModelState::Starting) || self.downloading() {
             return;
         }
+        let start_gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.set_state(ModelState::Starting);
         let me = self.clone();
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
-            match CleanupServer::start(&me.exe, &model::model_path()) {
-                // Turned off while it was loading: discard it.
-                Ok(server) if !me.store.smart_formatting().unwrap_or(false) => {
-                    drop(server);
-                    me.set_state(ModelState::Ready);
-                }
+            let result = CleanupServer::start(&me.exe, &model::model_path());
+            // Switched off (or restarted) while it was loading: discard this one.
+            if me.generation.load(Ordering::SeqCst) != start_gen || !me.store.smart_formatting().unwrap_or(false) {
+                drop(result);
+                return;
+            }
+            match result {
                 Ok(server) => {
                     *lock(&me.server) = Some(server);
                     log::info!("formatting: model loaded in {} ms", started.elapsed().as_millis());
@@ -112,27 +136,31 @@ impl FormattingManager {
                 }
                 Err(e) => {
                     log::error!("formatting: {e:#}");
-                    me.set_state(ModelState::Error { message: format!("{e:#}") });
+                    me.set_state(error(format!("{e:#}")));
                 }
             }
         });
     }
 
-    /// Stops the server off the calling thread (a dictation may be mid-request).
+    /// Stops the server off the calling thread (a dictation may be mid-request). A download in
+    /// progress carries on.
     fn stop_server(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
         let server = lock(&self.server).take();
         if server.is_some() {
             std::thread::spawn(move || drop(server));
         }
-        self.set_state(if model::is_ready() { ModelState::Ready } else { ModelState::Missing });
+        if !self.downloading() {
+            self.set_state(idle());
+        }
     }
 
     pub fn start_download(self: &Arc<Self>) {
         let Some(url) = model::RELEASE_URL else {
-            self.set_state(ModelState::Error { message: "The formatting model isn't published yet.".into() });
+            self.set_state(error("The formatting model isn't published yet."));
             return;
         };
-        if matches!(*lock(&self.state), ModelState::Downloading { .. }) {
+        if self.downloading() {
             return;
         }
         self.cancel.store(false, Ordering::Relaxed);
@@ -155,10 +183,10 @@ impl FormattingManager {
                         me.start_server();
                     }
                 }
-                Err(_) if me.cancel.load(Ordering::Relaxed) => me.set_state(ModelState::Missing),
+                Err(_) if me.cancel.load(Ordering::Relaxed) => me.set_state(idle()),
                 Err(e) => {
                     log::error!("formatting: download failed: {e:#}");
-                    me.set_state(ModelState::Error { message: format!("Download failed: {e:#}") });
+                    me.set_state(error(format!("Download failed: {e:#}")));
                 }
             }
         });
@@ -168,16 +196,34 @@ impl FormattingManager {
         self.cancel.store(true, Ordering::Relaxed);
     }
 
-    pub fn remove_model(&self) -> anyhow::Result<()> {
-        self.stop_server();
-        model::remove()?;
-        self.set_state(if model::is_ready() { ModelState::Ready } else { ModelState::Missing });
-        Ok(())
+    /// Stops the model, then deletes the file (Windows won't delete a file the server has open).
+    /// Runs in the background; the result arrives as a status event.
+    pub fn remove_model(self: &Arc<Self>) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        let server = lock(&self.server).take();
+        let me = self.clone();
+        std::thread::spawn(move || {
+            drop(server); // kills and waits for the process
+            match model::remove() {
+                Ok(()) => me.set_state(idle()),
+                Err(e) => me.set_state(error(format!("Couldn't remove the model: {e:#}"))),
+            }
+        });
     }
 
     /// Stops the server now (app exit).
     pub fn shutdown(&self) {
         drop(lock(&self.server).take());
+    }
+
+    /// The running server stopped on its own: forget it and say so.
+    fn crashed(&self) {
+        let server = lock(&self.server).take();
+        if server.is_some() {
+            log::error!("formatting: the model stopped unexpectedly");
+            std::thread::spawn(move || drop(server));
+            self.set_state(error("The formatting model stopped unexpectedly. Retry to restart it."));
+        }
     }
 
     /// What the dictation thread calls. Never waits for the server to load: if it isn't running
@@ -194,8 +240,18 @@ impl Formatter for Shared {
         if !self.0.store.smart_formatting().unwrap_or(false) {
             return None;
         }
-        let mut guard = self.0.server.try_lock().ok()?;
-        guard.as_mut()?.format(text)
+        let (answer, dead) = {
+            let mut guard = self.0.server.try_lock().ok()?;
+            let server = guard.as_mut()?;
+            let t = std::time::Instant::now();
+            let answer = server.format(text);
+            log::info!("formatting: model answered in {} ms ({})", t.elapsed().as_millis(), if answer.is_some() { "ok" } else { "no answer" });
+            (answer, server.exited())
+        };
+        if dead {
+            self.0.crashed();
+        }
+        answer
     }
 }
 
@@ -228,5 +284,18 @@ mod tests {
             m.start_download();
             assert!(matches!(m.status().model, ModelState::Error { .. }));
         }
+    }
+
+    #[test]
+    fn switching_off_does_not_interrupt_a_download() {
+        let m = manager();
+        *lock(&m.state) = ModelState::Downloading { done: 5, total: 10 };
+        m.set_enabled(false).unwrap();
+        assert_eq!(m.status().model, ModelState::Downloading { done: 5, total: 10 });
+    }
+
+    #[test]
+    fn errors_say_whether_the_model_is_there() {
+        assert!(matches!(error("x"), ModelState::Error { model_present, .. } if model_present == model::is_ready()));
     }
 }

@@ -77,12 +77,19 @@ pub fn finish_download(part: &Path, dest: &Path, expected_len: u64, expected_sha
 pub fn download(url: &str, progress: &mut dyn FnMut(u64, u64), cancel: &AtomicBool) -> anyhow::Result<()> {
     use std::io::{Read, Write};
     use std::sync::atomic::Ordering;
-    let dest = model_path();
+    // Always the real location: never overwrite a development file set by UTTER_CLEANUP_MODEL.
+    let dest = model_path_from(None, std::env::var_os("LOCALAPPDATA"));
     let dir = dest.parent().ok_or_else(|| anyhow::anyhow!("bad model path"))?;
     std::fs::create_dir_all(dir)?;
     let part = dest.with_extension("part");
     let result = (|| -> anyhow::Result<()> {
-        let response = ureq::get(url).timeout(std::time::Duration::from_secs(60 * 30)).call()?;
+        // No overall deadline (a slow connection may take a long time); give up only when the
+        // connection can't be made or stalls.
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(15))
+            .timeout_read(std::time::Duration::from_secs(60))
+            .build();
+        let response = agent.get(url).call()?;
         let mut reader = response.into_reader();
         let mut file = std::fs::File::create(&part)?;
         let mut buf = vec![0u8; 1 << 16];

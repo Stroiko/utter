@@ -75,7 +75,14 @@ export function Formatting() {
         {(m.kind === "ready" || m.kind === "running") && (
           <>
             <span className="setting-help">{m.kind === "running" ? "Ready" : "Downloaded"}</span>
-            <button type="button" className="btn-quiet" onClick={() => run(formatting.remove())}>
+            <button
+              type="button"
+              className="btn-quiet"
+              onClick={() =>
+                window.confirm(`Remove the formatting model (${mb(status.size_bytes)})? You can download it again later.`) &&
+                run(formatting.remove())
+              }
+            >
               Remove
             </button>
           </>
@@ -83,10 +90,17 @@ export function Formatting() {
         {m.kind === "error" && (
           <>
             <span className="form-error">{m.message}</span>
-            {status.published && (
-              <button type="button" className="btn-quiet" onClick={() => run(formatting.download())}>
+            {/* The model is there (it failed to start or stopped): restart it. Otherwise download again. */}
+            {m.model_present ? (
+              <button type="button" className="btn-quiet" onClick={() => run(formatting.setEnabled(true))}>
                 Retry
               </button>
+            ) : (
+              status.published && (
+                <button type="button" className="btn-quiet" onClick={() => run(formatting.download())}>
+                  Retry
+                </button>
+              )
             )}
           </>
         )}

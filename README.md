@@ -24,6 +24,7 @@ ships with the VS Build Tools). Then:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\fetch-model.ps1   # ~540 MB, once
+powershell -ExecutionPolicy Bypass -File scriptsetch-llama.ps1   # ~47 MB, once (smart formatting's server)
 pnpm install
 pnpm tauri dev
 ```

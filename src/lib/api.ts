@@ -231,7 +231,7 @@ export type FormattingModel =
   | { kind: "ready" }
   | { kind: "starting" }
   | { kind: "running" }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string; model_present: boolean };
 
 export interface FormattingStatus {
   enabled: boolean;
