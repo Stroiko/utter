@@ -43,13 +43,52 @@ pub fn parse_reply(json: &str) -> Option<String> {
         (Some(a), Some(b)) if a < b => format!("{}{}", &content[..a], &content[b + "</think>".len()..]),
         _ => content.to_string(),
     };
+    // An answer cut off at max_tokens is incomplete; don't use it.
+    if v["choices"][0]["finish_reason"].as_str().is_some_and(|r| r != "stop") {
+        return None;
+    }
     let answer = answer.trim();
     (!answer.is_empty()).then(|| answer.to_string())
+}
+
+/// The server's command line. Slots (which can return the last prompt) and the web UI are off,
+/// and every request needs this launch's random key, so other software on the PC can't read
+/// dictations from it.
+pub fn server_args(model: &Path, port: u16, key: &str) -> Vec<String> {
+    let mut args: Vec<String> = vec!["-m".into(), model.to_string_lossy().into_owned()];
+    for a in [
+        "--host", "127.0.0.1", "--port", &port.to_string(), "--api-key", key, "--no-slots", "--no-webui", "--jinja",
+        "--chat-template-kwargs", r#"{"enable_thinking":false}"#, "--temp", "0", "-c", "2048", "-np", "1",
+    ] {
+        args.push(a.to_string());
+    }
+    args
+}
+
+/// Localhost only: connecting should be instant, so a stopped server fails fast instead of
+/// holding up a dictation.
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout_connect(Duration::from_millis(200)).build()
+}
+
+/// A random key for one launch (no extra dependency: OS-seeded hash of time and process id).
+fn random_key() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut out = String::new();
+    for i in 0..2u64 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(i ^ std::process::id() as u64);
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+        out.push_str(&format!("{:016x}", h.finish()));
+    }
+    out
 }
 
 pub struct CleanupServer {
     child: Child,
     port: u16,
+    key: String,
+    agent: ureq::Agent,
 }
 
 impl CleanupServer {
@@ -57,12 +96,9 @@ impl CleanupServer {
     pub fn start(exe: &Path, model: &Path) -> anyhow::Result<Self> {
         use std::process::{Command, Stdio};
         let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+        let key = random_key();
         let mut cmd = Command::new(exe);
-        cmd.arg("-m").arg(model)
-            .args(["--host", "127.0.0.1", "--port", &port.to_string()])
-            .args(["--jinja", "--chat-template-kwargs", r#"{"enable_thinking":false}"#])
-            .args(["--temp", "0", "-c", "2048", "-np", "1"])
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.args(server_args(model, port, &key)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -71,13 +107,13 @@ impl CleanupServer {
         }
         let child = cmd.spawn().map_err(|e| anyhow::anyhow!("couldn't start the formatting server: {e}"))?;
         end_with_utter(&child);
-        let mut server = Self { child, port };
+        let mut server = Self { child, port, key, agent: agent() };
         let started = std::time::Instant::now();
         loop {
             if let Some(status) = server.child.try_wait()? {
                 anyhow::bail!("the formatting server stopped while loading ({status})");
             }
-            let health = ureq::get(&server.url("/health")).timeout(Duration::from_secs(2)).call();
+            let health = server.agent.get(&server.url("/health")).timeout(Duration::from_secs(2)).call();
             if matches!(health, Ok(r) if r.status() == 200) {
                 return Ok(server);
             }
@@ -89,12 +125,23 @@ impl CleanupServer {
     fn url(&self, path: &str) -> String {
         format!("http://127.0.0.1:{}{path}", self.port)
     }
+
+    /// The server process has stopped (crashed or killed).
+    pub fn exited(&mut self) -> bool {
+        !matches!(self.child.try_wait(), Ok(None))
+    }
 }
 
 impl Formatter for CleanupServer {
     fn format(&mut self, text: &str) -> Option<String> {
-        let reply = ureq::post(&self.url("/v1/chat/completions"))
+        if self.exited() {
+            return None;
+        }
+        let reply = self
+            .agent
+            .post(&self.url("/v1/chat/completions"))
             .timeout(FORMAT_TIMEOUT)
+            .set("Authorization", &format!("Bearer {}", self.key))
             .set("Content-Type", "application/json")
             .send_string(&request_body(text).to_string())
             .map_err(|e| matches!(e, ureq::Error::Transport(_)))
@@ -173,6 +220,34 @@ mod tests {
     fn parse_reply_reads_content_and_drops_think() {
         let json = r#"{"choices":[{"message":{"role":"assistant","content":"<think>\n\n</think>\n\nType \"yes\" to confirm."}}]}"#;
         assert_eq!(parse_reply(json).as_deref(), Some("Type \"yes\" to confirm."));
+    }
+
+    #[test]
+    fn parse_reply_rejects_a_cut_off_answer() {
+        let json = r#"{"choices":[{"finish_reason":"length","message":{"content":"1. Eggs\n2. Mi"}}]}"#;
+        assert_eq!(parse_reply(json), None);
+        let json = r#"{"choices":[{"finish_reason":"stop","message":{"content":"Done."}}]}"#;
+        assert_eq!(parse_reply(json).as_deref(), Some("Done."));
+    }
+
+    #[test]
+    fn server_args_turn_off_slots_and_webui_and_need_a_key() {
+        let args = server_args(std::path::Path::new("m.gguf"), 1234, "k3y");
+        for flag in ["--no-slots", "--no-webui", "--api-key"] {
+            assert!(args.iter().any(|a| a == flag), "{flag}");
+        }
+        assert!(args.windows(2).any(|w| w[0] == "--host" && w[1] == "127.0.0.1"));
+    }
+
+    #[test]
+    fn a_dead_server_answers_none_at_once() {
+        let child = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+        let mut server = CleanupServer { child, port: 9, key: "k".into(), agent: agent() };
+        std::thread::sleep(Duration::from_millis(300)); // let it exit
+        let t = std::time::Instant::now();
+        assert_eq!(server.format("Hello."), None);
+        assert!(server.exited());
+        assert!(t.elapsed() < Duration::from_millis(100), "{:?}", t.elapsed());
     }
 
     #[test]
