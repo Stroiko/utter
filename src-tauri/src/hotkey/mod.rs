@@ -12,6 +12,7 @@ pub mod shortcut;
 pub use chord::{ChordOutput, ChordTracker, Key, KeyEvent};
 pub use shortcut::{Combo, ShortcutId, Shortcuts};
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 use std::sync::{Mutex, OnceLock};
@@ -47,12 +48,20 @@ struct HookState {
 
 static STATE: OnceLock<Mutex<HookState>> = OnceLock::new();
 
+/// Test mode: also react to Ctrl/Win events sent by another program. Kept outside `STATE` so the
+/// hook can skip an injected event without touching the lock.
+static ACCEPT_INJECTED: AtomicBool = AtomicBool::new(false);
+
 /// Installs the hook on a dedicated thread, using `shortcuts`. Dictation and paste-last events are
 /// sent on `tx`; `InjectMaskKey` is handled inside the hook and never sent.
-pub fn spawn_hook(tx: Sender<HotkeyEvent>, shortcuts: Shortcuts) -> anyhow::Result<()> {
+///
+/// `accept_injected`: also react to Ctrl/Win events sent by another program (test mode only).
+/// Injected events for any other key are always ignored.
+pub fn spawn_hook(tx: Sender<HotkeyEvent>, shortcuts: Shortcuts, accept_injected: bool) -> anyhow::Result<()> {
     STATE
         .set(Mutex::new(HookState { tracker: ChordTracker::new(shortcuts), tx, capture_tx: None }))
         .map_err(|_| anyhow::anyhow!("keyboard hook already installed"))?;
+    ACCEPT_INJECTED.store(accept_injected, Ordering::Relaxed);
 
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
     std::thread::Builder::new().name("utter-hotkey".into()).spawn(move || unsafe {
@@ -114,6 +123,12 @@ fn classify(vk: u32) -> Key {
     }
 }
 
+/// Whether the hook should act on an event. Utter injects its own mask key and paste keystroke, so
+/// injected events are skipped, except Ctrl/Win when a test script is driving the app.
+fn should_handle(injected: bool, key: Key, accept_injected: bool) -> bool {
+    !injected || (accept_injected && matches!(key, Key::Ctrl | Key::Win))
+}
+
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let mut swallow = false;
     if code >= 0 {
@@ -125,44 +140,82 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             WM_KEYUP | WM_SYSKEYUP => Some(KeyEvent::Up(classify(info.vkCode))),
             _ => None,
         };
-        if let (false, Some(ev)) = (injected, ev) {
-            with_state(|s| {
-                // Physical state before this event; corrects key-ups the hook never saw.
-                let mods = shortcut::Mods {
-                    ctrl: is_down(&[VK_CONTROL]),
-                    win: is_down(&[VK_LWIN, VK_RWIN]),
-                    alt: is_down(&[VK_MENU]),
-                    shift: is_down(&[VK_SHIFT]),
-                };
-                let mut outs = s.tracker.sync(mods, |vk| is_down(&[VIRTUAL_KEY(vk as u16)]));
-                let reaction = s.tracker.feed(ev);
-                swallow = reaction.swallow;
-                outs.extend(reaction.outputs);
-                for out in outs {
-                    match out {
-                        ChordOutput::InjectMaskKey => send_mask_key(),
-                        ChordOutput::CaptureUpdate(_) | ChordOutput::CaptureDone(_) | ChordOutput::CaptureCancelled => {
-                            let finished = !matches!(out, ChordOutput::CaptureUpdate(_));
-                            if let Some(tx) = &s.capture_tx {
-                                let _ = tx.send(out);
-                            }
-                            if finished {
-                                s.capture_tx = None;
-                            }
-                        }
-                        other => {
-                            let foreground = unsafe { GetForegroundWindow() }.0 as isize;
-                            let _ = s.tx.send(HotkeyEvent { output: other, at: Instant::now(), foreground });
-                        }
-                    }
+        if let Some(ev) = ev {
+            let key = match ev {
+                KeyEvent::Down(k) | KeyEvent::Up(k) => k,
+            };
+            // Decided before the lock: an injected event the hook skips (Utter's own mask key and
+            // paste keystroke) never touches it.
+            if should_handle(injected, key, ACCEPT_INJECTED.load(Ordering::Relaxed)) {
+                if let Some(state) = STATE.get() {
+                    // Physical state before this event; corrects key-ups the hook never saw.
+                    let mods = shortcut::Mods {
+                        ctrl: is_down(&[VK_CONTROL]),
+                        win: is_down(&[VK_LWIN, VK_RWIN]),
+                        alt: is_down(&[VK_MENU]),
+                        shift: is_down(&[VK_SHIFT]),
+                    };
+                    // `on_key` releases the lock before it calls `send_mask_key`: SendInput
+                    // re-enters this hook on this thread before it returns (see `on_key`).
+                    swallow = on_key(state, ev, mods, |vk| is_down(&[VIRTUAL_KEY(vk as u16)]), send_mask_key);
                 }
-            });
+            }
         }
     }
     if swallow {
         return LRESULT(1);
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Feeds one handled key event to the tracker, sends the events it produces (dictation and
+/// paste-last events on `tx`, recorded keys on `capture_tx`), then injects the mask key if the
+/// chord asks for it. Returns whether the key should be hidden from other apps.
+///
+/// The order matters. SendInput, called on the thread that owns a low-level hook, runs the hook
+/// again on this same thread before it returns: for the injected mask key, and possibly for
+/// another key event that arrives meanwhile (in test mode, a scripted Ctrl/Win, which is handled).
+/// A nested call that reaches the lock while this one still holds it never returns (std's
+/// `Mutex` is not re-entrant), and the hotkey is dead until restart. So `inject_mask` only runs
+/// once the guard is dropped. The other events are sent before that, under the lock, so they
+/// reach their channels in the tracker's order even if a nested call sends its own in between.
+fn on_key(
+    state: &Mutex<HookState>,
+    ev: KeyEvent,
+    mods: shortcut::Mods,
+    key_down: impl Fn(u32) -> bool,
+    inject_mask: impl FnOnce(),
+) -> bool {
+    let (mask, swallow) = {
+        let Ok(mut s) = state.lock() else { return false };
+        let mut outs = s.tracker.sync(mods, key_down);
+        let reaction = s.tracker.feed(ev);
+        outs.extend(reaction.outputs);
+        let mut mask = false;
+        for out in outs {
+            match out {
+                ChordOutput::InjectMaskKey => mask = true,
+                ChordOutput::CaptureUpdate(_) | ChordOutput::CaptureDone(_) | ChordOutput::CaptureCancelled => {
+                    let finished = !matches!(out, ChordOutput::CaptureUpdate(_));
+                    if let Some(tx) = &s.capture_tx {
+                        let _ = tx.send(out);
+                    }
+                    if finished {
+                        s.capture_tx = None;
+                    }
+                }
+                other => {
+                    let foreground = unsafe { GetForegroundWindow() }.0 as isize;
+                    let _ = s.tx.send(HotkeyEvent { output: other, at: Instant::now(), foreground });
+                }
+            }
+        }
+        (mask, reaction.swallow)
+    }; // The lock is released here, before any SendInput.
+    if mask {
+        inject_mask();
+    }
+    swallow
 }
 
 fn is_down(keys: &[VIRTUAL_KEY]) -> bool {
@@ -179,5 +232,106 @@ fn send_mask_key() {
     let inputs = [key(Default::default()), key(KEYEVENTF_KEYUP)];
     unsafe {
         SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{self, Receiver};
+    use ChordOutput::{PttDown, PttUp};
+    use KeyEvent::{Down, Up};
+
+    #[test]
+    fn physical_keys_are_always_handled() {
+        for key in [Key::Ctrl, Key::Win, Key::Other(0x41)] {
+            assert!(should_handle(false, key, false));
+            assert!(should_handle(false, key, true));
+        }
+    }
+
+    #[test]
+    fn injected_ctrl_and_win_are_handled_only_in_test_mode() {
+        for key in [Key::Ctrl, Key::Win] {
+            assert!(should_handle(true, key, true));
+            assert!(!should_handle(true, key, false));
+        }
+    }
+
+    #[test]
+    fn injected_other_keys_are_always_ignored() {
+        assert!(!should_handle(true, Key::Other(0xE8), true));
+        assert!(!should_handle(true, Key::Other(0x56), false));
+    }
+
+    fn hook_state() -> (Mutex<HookState>, Receiver<HotkeyEvent>) {
+        let (tx, rx) = mpsc::channel();
+        (Mutex::new(HookState { tracker: ChordTracker::new(Shortcuts::default()), tx, capture_tx: None }), rx)
+    }
+
+    fn mods(ctrl: bool, win: bool) -> shortcut::Mods {
+        shortcut::Mods { ctrl, win, alt: false, shift: false }
+    }
+
+    fn no_keys(_: u32) -> bool {
+        false
+    }
+
+    fn sent(rx: &Receiver<HotkeyEvent>) -> Vec<ChordOutput> {
+        rx.try_iter().map(|e| e.output).collect()
+    }
+
+    #[test]
+    fn mask_key_is_injected_after_ptt_down_with_the_lock_released() {
+        let (state, rx) = hook_state();
+        on_key(&state, Down(Key::Ctrl), mods(false, false), no_keys, || panic!("Ctrl alone asks for no mask key"));
+        let mut injected = false;
+        on_key(&state, Down(Key::Win), mods(true, false), no_keys, || {
+            // SendInput runs the hook again on this thread right here, so the lock must be free.
+            assert!(state.try_lock().is_ok(), "the lock is still held while the mask key is injected");
+            assert_eq!(sent(&rx), vec![PttDown], "PttDown must already be on the channel");
+            injected = true;
+        });
+        assert!(injected);
+    }
+
+    #[test]
+    fn key_up_handled_during_the_injection_comes_after_ptt_down() {
+        // Win's key-down is still being handled, so Windows may or may not report Win as down yet.
+        for win_down in [false, true] {
+            let (state, rx) = hook_state();
+            on_key(&state, Down(Key::Ctrl), mods(false, false), no_keys, || {});
+            on_key(&state, Down(Key::Win), mods(true, false), no_keys, || {
+                // A scripted Ctrl key-up reaching the hook while it is inside SendInput for the
+                // mask key.
+                on_key(&state, Up(Key::Ctrl), mods(true, win_down), no_keys, || panic!("a key-up asks for no mask key"));
+            });
+            assert_eq!(sent(&rx), vec![PttDown, PttUp], "win_down {win_down}");
+
+            // The tracker agrees the chord is over: the next press starts a new one.
+            on_key(&state, Up(Key::Win), mods(false, true), no_keys, || {});
+            on_key(&state, Down(Key::Ctrl), mods(false, false), no_keys, || {});
+            on_key(&state, Down(Key::Win), mods(true, false), no_keys, || {});
+            assert_eq!(sent(&rx), vec![PttDown], "win_down {win_down}");
+        }
+    }
+
+    #[test]
+    fn recorded_keys_are_hidden_and_reported_on_the_capture_channel() {
+        let (state, rx) = hook_state();
+        let (cap_tx, cap_rx) = mpsc::channel();
+        {
+            let mut s = state.lock().unwrap();
+            s.tracker.start_capture();
+            s.capture_tx = Some(cap_tx);
+        }
+        assert!(on_key(&state, Down(Key::Ctrl), mods(false, false), no_keys, || {}));
+        assert!(on_key(&state, Down(Key::Win), mods(true, false), no_keys, || {}));
+        assert!(on_key(&state, Up(Key::Win), mods(true, true), no_keys, || {}));
+        assert!(on_key(&state, Up(Key::Ctrl), mods(true, false), no_keys, || {}));
+        let got: Vec<_> = cap_rx.try_iter().collect();
+        assert!(matches!(got.last(), Some(ChordOutput::CaptureDone(c)) if c.ctrl && c.win && !c.alt), "{got:?}");
+        assert!(state.lock().unwrap().capture_tx.is_none(), "capture channel dropped once done");
+        assert_eq!(sent(&rx), vec![], "recording never starts a dictation");
     }
 }

@@ -14,6 +14,7 @@ pub mod insights;
 pub mod hotkey;
 pub mod paste;
 pub mod pipeline;
+pub mod snippets;
 pub mod store;
 pub mod style;
 pub mod theme;
@@ -27,10 +28,11 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 use asr::{default_model_dir, Device, ParakeetTranscriber};
-use audio::MicRecorder;
+use audio::{FileRecorder, LevelMeter, MicRecorder, Recorder};
 use hotkey::{ChordOutput, HotkeyEvent};
 use paste::Target;
 use pipeline::{Dictation, DictationResult, MIN_PRESS};
+use snippets::Snippet;
 use corrections::{Declined, Suggestions, WatchRequest, Watcher, MAX_CHECK_SAMPLES};
 use engine::{Engine, Work};
 use errors::{AppErrors, ErrorKind};
@@ -104,6 +106,10 @@ pub fn run() {
             commands::dictionary_list,
             commands::dictionary_add,
             commands::dictionary_remove,
+            commands::snippets_list,
+            commands::snippets_add,
+            commands::snippets_update,
+            commands::snippets_remove,
             commands::app_errors,
             commands::history_list,
             commands::history_stats,
@@ -177,8 +183,20 @@ fn dictation_loop(
     let t0 = Instant::now();
     let transcriber = ParakeetTranscriber::load(&default_model_dir(), Device::Cpu)?;
     let mic_store = store.clone();
-    let recorder = MicRecorder::new(Box::new(move || mic_store.mic_device().unwrap_or(None)));
-    let indicator = indicator::Indicator::spawn(app.clone(), store.clone(), recorder.meter())?;
+    // Test-only: a script names a WAV file to use instead of the microphone.
+    let test_audio = std::env::var("UTTER_TEST_AUDIO").ok().filter(|p| !p.is_empty());
+    let (recorder, meter): (Box<dyn Recorder>, LevelMeter) = match &test_audio {
+        Some(path) => {
+            log::warn!("TEST MODE: audio comes from {path}; scripted key presses are accepted");
+            (Box::new(FileRecorder::new(path.into())), LevelMeter::default())
+        }
+        None => {
+            let mic = MicRecorder::new(Box::new(move || mic_store.mic_device().unwrap_or(None)));
+            let meter = mic.meter();
+            (Box::new(mic), meter)
+        }
+    };
+    let indicator = indicator::Indicator::spawn(app.clone(), store.clone(), meter)?;
     // COM for the paster's text box check (UI Automation).
     if !corrections::uia::init_thread() {
         log::warn!("dictation: COM init failed; pasting without a text box check");
@@ -191,6 +209,8 @@ fn dictation_loop(
     }));
     let vocab_store = store.clone();
     dictation.set_vocabulary_source(Box::new(move || dictionary_words(&vocab_store)));
+    let snippet_store = store.clone();
+    dictation.set_snippet_source(Box::new(move || saved_snippets(&snippet_store)));
     dictation.set_formatter(formatter);
     let style_store = store.clone();
     dictation.set_styler(Box::new(move |text, target| styled(&style_store, text, target)));
@@ -203,7 +223,7 @@ fn dictation_loop(
             }
         }
     })?;
-    hotkey::spawn_hook(hotkey_tx, store.shortcuts())?;
+    hotkey::spawn_hook(hotkey_tx, store.shortcuts(), test_audio.is_some())?;
     log::info!("ready in {} ms; hold {} to dictate", t0.elapsed().as_millis(), store.shortcuts().push_to_talk.labels().join("+"));
 
     let audio_dir = audio_dir();
@@ -320,6 +340,13 @@ fn paste_last<R: audio::Recorder, T: asr::Transcriber, P: paste::Paster>(
     }
 }
 
+fn saved_snippets(store: &Store) -> Vec<Snippet> {
+    store.snippets().unwrap_or_else(|e| {
+        log::error!("reading snippets failed ({e:#}); dictating without them");
+        Vec::new()
+    })
+}
+
 /// Applies the user's Style for the kind of app the text is going into.
 fn styled(store: &Store, text: &str, target: &Target) -> String {
     let title = foreground::window_title(target.window);
@@ -333,7 +360,7 @@ fn styled(store: &Store, text: &str, target: &Target) -> String {
 
 /// Adds a finished dictation to history (after the paste, so it never delays it) and tells the UI.
 fn record_history(app: &AppHandle, store: &Store, audio_dir: &Path, r: &DictationResult) -> Option<HistoryEntry> {
-    let finished = history::Finished { text: &r.text, app: r.app.as_deref(), audio_ms: r.audio_ms, asr_ms: r.asr_ms, pasted: r.pasted, samples: &r.samples };
+    let finished = history::Finished { text: &r.text, app: r.app.as_deref(), audio_ms: r.audio_ms, asr_ms: r.asr_ms, pasted: r.pasted, spoken: r.spoken.as_deref(), samples: &r.samples };
     match history::record(store, audio_dir, &finished, unix_now()) {
         Ok(entry) => {
             log::info!("history: recorded #{} ({} words, audio saved: {})", entry.id, entry.words, if entry.has_audio { "yes" } else { "no" });
@@ -352,7 +379,8 @@ fn record_history(app: &AppHandle, store: &Store, audio_dir: &Path, r: &Dictatio
 /// the clipboard) of dictations short enough to re-check quickly.
 fn watch_for_corrections(watcher: &Watcher, entry: Option<&HistoryEntry>, r: DictationResult) {
     let (Some(entry), Some(target_pid)) = (entry, foreground::process_id_of(r.window)) else { return };
-    if !r.pasted || r.samples.len() > MAX_CHECK_SAMPLES {
+    // A snippet fired: the pasted text is not what was said, so there is nothing to compare.
+    if r.spoken.is_some() || !r.pasted || r.samples.len() > MAX_CHECK_SAMPLES {
         return;
     }
     watcher.watch(WatchRequest { dictation_id: entry.id, pasted: r.text, target_pid, samples: Arc::new(r.samples) });

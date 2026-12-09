@@ -8,6 +8,7 @@ pub mod wav;
 
 pub use resample::to_mono_16k;
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -23,6 +24,42 @@ pub trait Recorder: Send {
     fn start(&mut self) -> anyhow::Result<()>;
     fn stop(&mut self) -> anyhow::Result<Vec<f32>>;
     fn cancel(&mut self);
+}
+
+impl Recorder for Box<dyn Recorder> {
+    fn start(&mut self) -> anyhow::Result<()> {
+        (**self).start()
+    }
+    fn stop(&mut self) -> anyhow::Result<Vec<f32>> {
+        (**self).stop()
+    }
+    fn cancel(&mut self) {
+        (**self).cancel()
+    }
+}
+
+/// Test-only stand-in for the microphone: `stop()` returns the 16 kHz mono WAV at `path`
+/// (read at stop, so a script can swap the file between dictations). Never opens a device.
+pub struct FileRecorder {
+    path: PathBuf,
+}
+
+impl FileRecorder {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+}
+
+impl Recorder for FileRecorder {
+    fn start(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn stop(&mut self) -> anyhow::Result<Vec<f32>> {
+        wav::read_16k_mono(&self.path)
+    }
+
+    fn cancel(&mut self) {}
 }
 
 /// Which microphone to open: a Windows device name, or `None` for the Windows default. Asked on
@@ -249,6 +286,30 @@ mod tests {
         let speech = meter_level(&[0.05, -0.05]); // about -26 dBFS
         assert!(speech > 0.5 && speech < 0.6, "{speech}");
         assert_eq!(meter_level(&[0.0001; 8]), 0.0, "below -60 dBFS is silence");
+    }
+
+    #[test]
+    fn file_recorder_returns_the_wav_on_stop() {
+        let dir = std::env::temp_dir().join(format!("utter-file-rec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("said.wav");
+        wav::write_16k_mono(&path, &vec![0.1; 16_000]).unwrap();
+        let mut rec = FileRecorder::new(path.clone());
+        rec.start().unwrap();
+        assert_eq!(rec.stop().unwrap().len(), 16_000);
+
+        // Read at stop, so a script can swap the file between dictations.
+        wav::write_16k_mono(&path, &vec![0.1; 8_000]).unwrap();
+        rec.start().unwrap();
+        assert_eq!(rec.stop().unwrap().len(), 8_000);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn file_recorder_missing_file_is_an_error() {
+        let mut rec = FileRecorder::new(std::env::temp_dir().join(format!("utter-missing-{}.wav", std::process::id())));
+        rec.start().unwrap();
+        assert!(rec.stop().is_err());
     }
 
     #[test]

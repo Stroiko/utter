@@ -100,25 +100,34 @@ export function HistoryRow({ entry, onChange, onDeleted, onMarkForTesting }: Pro
         {time}
       </time>
       <div className="entry-body">
-        <p className="entry-text">
-          {words.map((w, i) => (
-            <span key={i}>
-              <button
-                className={`w${fixing === i ? " w-active" : ""}`}
-                onClick={() => {
-                  setFixing(i);
-                  setDraft("");
-                  setNotice(null);
-                }}
-                title="Fix this word"
-              >
-                {w}
-              </button>{" "}
-            </span>
-          ))}
-        </p>
+        {entry.snippet ? (
+          <p className="entry-text entry-text-snippet">{entry.text}</p>
+        ) : (
+          <p className="entry-text">
+            {words.map((w, i) => (
+              <span key={i}>
+                <button
+                  className={`w${fixing === i ? " w-active" : ""}`}
+                  onClick={() => {
+                    setFixing(i);
+                    setDraft("");
+                    setNotice(null);
+                  }}
+                  title="Fix this word"
+                >
+                  {w}
+                </button>{" "}
+              </span>
+            ))}
+          </p>
+        )}
         <div className="entry-meta">
           {app && <span>{app}</span>}
+          {entry.snippet && (
+            <span className="tag" data-testid="history-snippet-tag">
+              snippet
+            </span>
+          )}
           {!entry.pasted && <span className="tag">left on clipboard</span>}
           {entry.corrected && <span className="tag">edited</span>}
           {entry.for_testing && <span className="tag tag-honey">test clip</span>}
@@ -194,12 +203,12 @@ export function HistoryRow({ entry, onChange, onDeleted, onMarkForTesting }: Pro
 
       <div className="entry-actions">
         <button onClick={() => navigator.clipboard.writeText(text).then(() => setNotice("Copied."))}>Copy</button>
-        {entry.has_audio && (
+        {entry.has_audio && !entry.snippet && (
           <button onClick={runRetry} disabled={retry?.state === "running"}>
             Retry
           </button>
         )}
-        {entry.has_audio && onMarkForTesting && !entry.for_testing && (
+        {entry.has_audio && !entry.snippet && onMarkForTesting && !entry.for_testing && (
           <button onClick={() => onMarkForTesting(entry)}>Use for testing</button>
         )}
         {entry.for_testing && <button onClick={unmark}>Unmark</button>}

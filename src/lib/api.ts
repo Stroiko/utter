@@ -16,6 +16,15 @@ export const dictionary = {
   remove: (word: string) => invoke<DictionaryWord[]>("dictionary_remove", { word }),
 };
 
+/** A short phrase and the saved text it expands into. Every command returns the fresh list. */
+export interface Snippet { id: number; trigger: string; /** TipTap JSON */ doc: unknown; preview: string; formatted: boolean }
+export const snippets = {
+  list: () => invoke<Snippet[]>("snippets_list"),
+  add: (trigger: string, doc: unknown) => invoke<Snippet[]>("snippets_add", { trigger, doc }),
+  update: (id: number, trigger: string, doc: unknown) => invoke<Snippet[]>("snippets_update", { id, trigger, doc }),
+  remove: (id: number) => invoke<Snippet[]>("snippets_remove", { id }),
+};
+
 export interface AppError {
   /** dictation: can't dictate at all. storage: dictation works, the dictionary isn't saved. */
   kind: "dictation" | "storage";
@@ -47,6 +56,8 @@ export interface HistoryEntry {
   pasted: boolean;
   has_audio: boolean;
   for_testing: boolean;
+  /** True when a snippet expanded in this dictation; such rows can't be edited or retried */
+  snippet: boolean;
 }
 
 export interface Stats {

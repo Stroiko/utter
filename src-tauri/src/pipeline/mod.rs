@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use crate::asr::Transcriber;
 use crate::audio::Recorder;
-use crate::paste::{PasteOutcome, Paster, Target};
+use crate::paste::{PasteOutcome, Paster, Payload, Target};
+use crate::snippets::expand::expand;
+use crate::snippets::Snippet;
 
 /// Presses shorter than this are treated as accidental and discarded.
 pub const MIN_PRESS: Duration = Duration::from_millis(500);
@@ -33,7 +35,10 @@ impl State {
 
 #[derive(Debug, Clone)]
 pub struct DictationResult {
+    /// What was pasted (the plain version).
     pub text: String,
+    /// The transcript before expansion; `Some` only when a snippet fired.
+    pub spoken: Option<String>,
     /// Length of the recorded audio.
     pub audio_ms: u64,
     /// Time spent in speech recognition.
@@ -82,6 +87,8 @@ pub enum FormatOutcome {
 pub type StateListener = Box<dyn FnMut(&'static str) + Send>;
 /// Returns the user's current dictionary. Called once per dictation, at key release.
 pub type VocabularySource = Box<dyn FnMut() -> Vec<String> + Send>;
+/// Returns the user's snippets. Called once per dictation, at key release.
+pub type SnippetSource = Box<dyn FnMut() -> Vec<Snippet> + Send>;
 /// Applies the user's Style for the app the text is going into. Called once per dictation, after
 /// smart formatting and before the paste.
 pub type Styler = Box<dyn FnMut(&str, &Target) -> String + Send>;
@@ -95,13 +102,14 @@ pub struct Dictation<R: Recorder, T: Transcriber, P: Paster> {
     state: State,
     listener: Option<StateListener>,
     vocabulary: Option<VocabularySource>,
+    snippets: Option<SnippetSource>,
     formatter: Option<Box<dyn Formatter>>,
     styler: Option<Styler>,
 }
 
 impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
     pub fn new(recorder: R, transcriber: T, paster: P, min_press: Duration) -> Self {
-        Self { recorder, transcriber, paster, min_press, max_recording: MAX_RECORDING, state: State::Idle, listener: None, vocabulary: None, formatter: None, styler: None }
+        Self { recorder, transcriber, paster, min_press, max_recording: MAX_RECORDING, state: State::Idle, listener: None, vocabulary: None, snippets: None, formatter: None, styler: None }
     }
 
     pub fn set_max_recording(&mut self, max: Duration) {
@@ -121,6 +129,10 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
 
     pub fn set_vocabulary_source(&mut self, source: VocabularySource) {
         self.vocabulary = Some(source);
+    }
+
+    pub fn set_snippet_source(&mut self, source: SnippetSource) {
+        self.snippets = Some(source);
     }
 
     pub fn set_formatter(&mut self, formatter: Box<dyn Formatter>) {
@@ -218,16 +230,23 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             return None;
         }
         let (text, formatted) = self.format(text, target);
-        // Style runs last, on whatever is about to be pasted. Terminals are left alone: a
-        // command must reach the shell exactly as said.
+        // Style runs on what was said. Terminals are left alone: a command must reach the shell
+        // exactly as said.
         let terminal = target.process_name.as_deref().is_some_and(crate::paste::is_terminal);
         let text = match self.styler.as_mut() {
             Some(style) if !terminal => style(&text, target),
             _ => text,
         };
-        let outcome = self.paster.paste(&text, target).map_err(|e| log::error!("paste: {e:#}")).ok()?;
+        // Snippets expand last, so smart formatting and Style never rewrite the saved text.
+        let snippets = self.snippets.as_mut().map(|f| f()).unwrap_or_default();
+        let (payload, spoken) = match expand(&text, &snippets) {
+            Some(e) => (Payload { plain: e.plain, html: e.html }, Some(text)),
+            None => (Payload::plain(text), None),
+        };
+        let outcome = self.paster.paste(&payload, target).map_err(|e| log::error!("paste: {e:#}")).ok()?;
         Some(DictationResult {
-            text,
+            text: payload.plain,
+            spoken,
             audio_ms,
             asr_ms,
             total_ms: released.elapsed().as_millis() as u64,
@@ -245,7 +264,7 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
         if !matches!(self.state, State::Idle) {
             anyhow::bail!("Finish dictating first");
         }
-        self.paster.paste(text, target)
+        self.paster.paste(&Payload::plain(text), target)
     }
 
     /// Re-transcribes saved audio (Retry) with the given dictionary, without pasting. Refused while
@@ -263,7 +282,7 @@ mod tests {
     use super::*;
     use crate::asr::Transcriber;
     use crate::audio::Recorder;
-    use crate::paste::{PasteOutcome, Paster, Target};
+    use crate::paste::{PasteOutcome, Paster, Payload, Target};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -292,10 +311,14 @@ mod tests {
         }
     }
 
-    struct FakePaster(Log, PasteOutcome);
+    type Payloads = Arc<Mutex<Vec<Payload>>>;
+
+    /// Logs the plain text into the shared log and records each whole `Payload`.
+    struct FakePaster(Log, PasteOutcome, Payloads);
     impl Paster for FakePaster {
-        fn paste(&mut self, text: &str, target: &Target) -> anyhow::Result<PasteOutcome> {
-            self.0.lock().unwrap().push(format!("paste({text}, {:?})", target.process_name));
+        fn paste(&mut self, payload: &Payload, target: &Target) -> anyhow::Result<PasteOutcome> {
+            self.2.lock().unwrap().push(payload.clone());
+            self.0.lock().unwrap().push(format!("paste({}, {:?})", payload.plain, target.process_name));
             Ok(self.1)
         }
     }
@@ -311,11 +334,30 @@ mod tests {
         let d = Dictation::new(
             FakeRecorder(log.clone()),
             FakeTranscriber(log.clone(), transcript),
-            FakePaster(log.clone(), PasteOutcome::Pasted),
+            FakePaster(log.clone(), PasteOutcome::Pasted, Default::default()),
             MIN_PRESS,
         );
         (d, log)
     }
+
+    fn dictation_with_payloads(transcript: &'static str) -> (Dictation<FakeRecorder, FakeTranscriber, FakePaster>, Payloads) {
+        let log: Log = Default::default();
+        let payloads: Payloads = Default::default();
+        let d = Dictation::new(
+            FakeRecorder(log.clone()),
+            FakeTranscriber(log.clone(), transcript),
+            FakePaster(log, PasteOutcome::Pasted, payloads.clone()),
+            MIN_PRESS,
+        );
+        (d, payloads)
+    }
+
+    fn snippet(trigger: &str, doc_json: &str) -> Snippet {
+        Snippet { id: 1, trigger: trigger.to_string(), doc: serde_json::from_str(doc_json).expect("valid doc") }
+    }
+
+    const PLAIN_DOC: &str = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"k@example.com"}]}]}"#;
+    const BOLD_DOC: &str = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Kevin","marks":[{"type":"bold"}]}]}]}"#;
 
     fn hold<T: Transcriber>(d: &mut Dictation<FakeRecorder, T, FakePaster>, target: Option<&str>, ms: u64) -> Option<DictationResult> {
         d.on_ptt_down(target.map(tgt).unwrap_or_default());
@@ -415,6 +457,59 @@ mod tests {
     }
 
     #[test]
+    fn no_snippet_source_pastes_transcript_unchanged() {
+        let (mut d, payloads) = dictation_with_payloads("My email.");
+        let r = hold(&mut d, None, 80).expect("a result");
+        assert_eq!(r.text, "My email.");
+        assert_eq!(r.spoken, None);
+        assert_eq!(*payloads.lock().unwrap(), vec![Payload::plain("My email.")]);
+    }
+
+    #[test]
+    fn plain_snippet_expands_before_paste() {
+        let (mut d, payloads) = dictation_with_payloads("My email.");
+        d.set_snippet_source(Box::new(|| vec![snippet("my email", PLAIN_DOC)]));
+        let r = hold(&mut d, None, 80).expect("a result");
+        assert_eq!(r.text, "k@example.com");
+        assert_eq!(r.spoken, Some("My email.".to_string()));
+        assert_eq!(*payloads.lock().unwrap(), vec![Payload::plain("k@example.com")]);
+    }
+
+    #[test]
+    fn formatted_snippet_pastes_html_and_plain() {
+        let (mut d, payloads) = dictation_with_payloads("Sign off.");
+        d.set_snippet_source(Box::new(|| vec![snippet("sign off", BOLD_DOC)]));
+        let r = hold(&mut d, None, 80).expect("a result");
+        assert_eq!(r.text, "Kevin");
+        assert_eq!(r.spoken, Some("Sign off.".to_string()));
+        let payloads = payloads.lock().unwrap();
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(payloads[0].plain, "Kevin");
+        assert!(payloads[0].html.is_some());
+    }
+
+    #[test]
+    fn style_changes_what_was_said_but_never_a_snippets_saved_text() {
+        let (mut d, payloads) = dictation_with_payloads("Send it to Sign off today.");
+        d.set_styler(Box::new(|text, _| text.to_lowercase()));
+        d.set_snippet_source(Box::new(|| vec![snippet("sign off", BOLD_DOC)]));
+        let r = hold(&mut d, None, 80).expect("a result");
+        assert_eq!(r.text, "send it to Kevin today.");
+        assert_eq!(r.spoken, Some("send it to sign off today.".to_string()));
+        assert_eq!(payloads.lock().unwrap()[0].plain, "send it to Kevin today.");
+    }
+
+    #[test]
+    fn transcript_without_trigger_is_untouched_even_with_snippets() {
+        let (mut d, payloads) = dictation_with_payloads("The weather is nice.");
+        d.set_snippet_source(Box::new(|| vec![snippet("my email", PLAIN_DOC)]));
+        let r = hold(&mut d, None, 80).expect("a result");
+        assert_eq!(r.text, "The weather is nice.");
+        assert_eq!(r.spoken, None);
+        assert_eq!(*payloads.lock().unwrap(), vec![Payload::plain("The weather is nice.")]);
+    }
+
+    #[test]
     fn press_length_counts_from_the_key_down_time_not_when_it_was_handled() {
         // Key went down 600 ms ago but the event was handled late (thread busy with a Retry).
         let (mut d, _) = dictation("Hello world.");
@@ -477,7 +572,7 @@ mod tests {
         let mut d = Dictation::new(
             FakeRecorder(log.clone()),
             FakeTranscriber(log.clone(), "Hello world."),
-            FakePaster(log.clone(), PasteOutcome::LeftOnClipboard),
+            FakePaster(log.clone(), PasteOutcome::LeftOnClipboard, Default::default()),
             MIN_PRESS,
         );
         let r = hold(&mut d, Some("notepad.exe"), 80).expect("a result");
@@ -514,7 +609,7 @@ mod tests {
         let mut d = Dictation::new(
             FakeRecorder(log.clone()),
             VocabTranscriber(seen.clone()),
-            FakePaster(log.clone(), PasteOutcome::Pasted),
+            FakePaster(log.clone(), PasteOutcome::Pasted, Default::default()),
             MIN_PRESS,
         );
         let mut calls = 0;
@@ -539,7 +634,7 @@ mod tests {
     fn retranscribe_when_idle_uses_given_vocabulary_and_does_not_paste() {
         let log: Log = Default::default();
         let seen: Arc<Mutex<Vec<Vec<String>>>> = Default::default();
-        let mut d = Dictation::new(FakeRecorder(log.clone()), VocabTranscriber(seen.clone()), FakePaster(log.clone(), PasteOutcome::Pasted), MIN_PRESS);
+        let mut d = Dictation::new(FakeRecorder(log.clone()), VocabTranscriber(seen.clone()), FakePaster(log.clone(), PasteOutcome::Pasted, Default::default()), MIN_PRESS);
         let text = d.retranscribe(&[0.0; 160], &["Medusa".to_string()]).unwrap();
         assert_eq!(text, "Hello.");
         assert_eq!(*seen.lock().unwrap(), vec![vec!["Medusa".to_string()]]);
@@ -598,7 +693,7 @@ mod tests {
     fn no_vocabulary_source_means_empty_vocabulary() {
         let log: Log = Default::default();
         let seen: Arc<Mutex<Vec<Vec<String>>>> = Default::default();
-        let mut d = Dictation::new(FakeRecorder(log.clone()), VocabTranscriber(seen.clone()), FakePaster(log, PasteOutcome::Pasted), MIN_PRESS);
+        let mut d = Dictation::new(FakeRecorder(log.clone()), VocabTranscriber(seen.clone()), FakePaster(log, PasteOutcome::Pasted, Default::default()), MIN_PRESS);
         hold(&mut d, None, 80);
         assert_eq!(*seen.lock().unwrap(), vec![Vec::<String>::new()]);
     }

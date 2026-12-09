@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 fn main() -> anyhow::Result<()> {
     let (tx, rx) = std::sync::mpsc::channel();
-    utter_lib::hotkey::spawn_hook(tx, Default::default())?;
+    utter_lib::hotkey::spawn_hook(tx, Default::default(), false)?;
     println!("hook installed; hold Ctrl+Win (30 s)");
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(30) {

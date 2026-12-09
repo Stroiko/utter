@@ -3,6 +3,7 @@
 mod dictionary;
 mod history;
 mod settings;
+mod snippets;
 
 pub use dictionary::{DictionaryWord, WordSource, MAX_WORD_LEN};
 pub use history::{HistoryEntry, NewDictation};
@@ -41,6 +42,14 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX dictations_created_at ON dictations(created_at);
     CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    "CREATE TABLE snippets (
+        id          INTEGER PRIMARY KEY,
+        trigger_key TEXT NOT NULL UNIQUE,
+        trigger     TEXT NOT NULL,
+        doc         TEXT NOT NULL,
+        added_at    INTEGER NOT NULL
+    );",
+    "ALTER TABLE dictations ADD COLUMN spoken TEXT;",
 ];
 
 /// Where Utter keeps its database and saved audio: `UTTER_DATA_DIR` if set (e.g. a clean demo
@@ -148,6 +157,23 @@ mod tests {
         let s = Store::open(&path).unwrap();
         assert_eq!(s.words().unwrap()[0].word, "Medusa");
         assert!(s.history(None, 10).unwrap().is_empty());
+        drop(s);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn migration_from_v2_gains_the_snippets_table() {
+        let dir = std::env::temp_dir().join(format!("utter-test-v2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("utter.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(MIGRATIONS[0]).unwrap();
+            c.execute_batch(MIGRATIONS[1]).unwrap();
+            c.pragma_update(None, "user_version", 2i64).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert!(s.snippets().unwrap().is_empty());
         drop(s);
         std::fs::remove_dir_all(&dir).unwrap();
     }

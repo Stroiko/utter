@@ -4,14 +4,26 @@ use anyhow::{anyhow, bail};
 
 use crate::store::{HistoryEntry, Store, WordSource};
 
+/// Why a dictation that used a snippet can't be fixed, corrected, retried or marked for testing.
+pub const SNIPPET_ROW: &str = "This dictation used a snippet, so it can't be edited.";
+
 fn entry(store: &Store, id: i64) -> anyhow::Result<HistoryEntry> {
     store.dictation(id)?.ok_or_else(|| anyhow!("That dictation no longer exists"))
+}
+
+/// Like `entry`, but refuses a snippet row.
+fn editable(store: &Store, id: i64) -> anyhow::Result<HistoryEntry> {
+    let e = entry(store, id)?;
+    if e.snippet {
+        bail!(SNIPPET_ROW);
+    }
+    Ok(e)
 }
 
 /// Fixes word `index` of the dictation's current text (corrected, else original), saves the
 /// corrected text, and adds the new word to the dictionary as "from history".
 pub fn fix_word(store: &Store, id: i64, index: usize, replacement: &str) -> anyhow::Result<HistoryEntry> {
-    let e = entry(store, id)?;
+    let e = editable(store, id)?;
     let current = e.corrected.as_deref().unwrap_or(&e.text);
     let (text, word) = replace_word(current, index, replacement).ok_or_else(|| anyhow!("Type the word it should have been"))?;
     store.add_word(&word, WordSource::History)?;
@@ -23,7 +35,7 @@ pub fn fix_word(store: &Store, id: i64, index: usize, replacement: &str) -> anyh
 /// current text: the first run of words matching `from` becomes `to`, keeping the punctuation
 /// around it. Text that no longer contains `from` is left as it is.
 pub fn apply_correction(store: &Store, id: i64, from: &str, to: &str) -> anyhow::Result<HistoryEntry> {
-    let e = entry(store, id)?;
+    let e = editable(store, id)?;
     let current = e.corrected.as_deref().unwrap_or(&e.text);
     let from: Vec<&str> = from.split_whitespace().collect();
     let tokens: Vec<&str> = current.split_whitespace().collect();
@@ -52,7 +64,7 @@ pub fn set_corrected_text(store: &Store, id: i64, text: &str) -> anyhow::Result<
     if text.is_empty() {
         bail!("The text can't be empty");
     }
-    entry(store, id)?;
+    editable(store, id)?;
     store.set_corrected(id, text)?;
     entry(store, id)
 }
@@ -62,6 +74,9 @@ pub fn set_corrected_text(store: &Store, id: i64, text: &str) -> anyhow::Result<
 pub fn mark_for_testing(store: &Store, id: i64, on: bool, reference: Option<&str>) -> anyhow::Result<HistoryEntry> {
     let e = entry(store, id)?;
     if on {
+        if e.snippet {
+            bail!(SNIPPET_ROW);
+        }
         if !e.has_audio {
             bail!("Turn on audio saving to use this clip for testing");
         }
@@ -116,7 +131,7 @@ mod tests {
 
     fn store_with(text: &str) -> (Store, i64) {
         let s = Store::open_in_memory().unwrap();
-        let id = s.add_dictation(&NewDictation { created_at: 1, text, app: None, audio_ms: 1, asr_ms: 1, pasted: true }).unwrap();
+        let id = s.add_dictation(&NewDictation { created_at: 1, text, app: None, audio_ms: 1, asr_ms: 1, pasted: true, spoken: None }).unwrap();
         (s, id)
     }
 
@@ -214,5 +229,22 @@ mod tests {
     #[test]
     fn replace_word_normalizes_spacing_to_single_spaces() {
         assert_eq!(replace_word("one  two\nthree", 1, "2"), pair("one 2 three", "2"));
+    }
+
+    #[test]
+    fn snippet_rows_refuse_fixes() {
+        let s = Store::open_in_memory().unwrap();
+        let id = s.add_dictation(&NewDictation { created_at: 1, text: "me@example.com", app: None, audio_ms: 1, asr_ms: 1, pasted: true, spoken: Some("My email.") }).unwrap();
+        s.set_audio_file(id, Some("1.wav")).unwrap();
+        let before = s.dictation(id).unwrap().unwrap();
+        assert_eq!(fix_word(&s, id, 0, "x").unwrap_err().to_string(), SNIPPET_ROW);
+        assert_eq!(set_corrected_text(&s, id, "x").unwrap_err().to_string(), SNIPPET_ROW);
+        assert_eq!(mark_for_testing(&s, id, true, Some("x")).unwrap_err().to_string(), SNIPPET_ROW);
+        assert_eq!(apply_correction(&s, id, "me", "x").unwrap_err().to_string(), SNIPPET_ROW);
+        assert_eq!(s.dictation(id).unwrap().unwrap(), before, "row unchanged");
+        assert!(s.words().unwrap().is_empty(), "dictionary unchanged");
+        // Un-marking is still allowed.
+        s.set_for_testing(id, true).unwrap();
+        assert!(!mark_for_testing(&s, id, false, None).unwrap().for_testing);
     }
 }

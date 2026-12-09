@@ -67,7 +67,7 @@ mod tests {
 
     fn add(s: &Store, at: i64, words: usize, audio_ms: u64) {
         let text = vec!["w"; words].join(" ");
-        s.add_dictation(&NewDictation { created_at: at, text: &text, app: None, audio_ms, asr_ms: 1, pasted: true }).unwrap();
+        s.add_dictation(&NewDictation { created_at: at, text: &text, app: None, audio_ms, asr_ms: 1, pasted: true, spoken: None }).unwrap();
     }
 
     #[test]
