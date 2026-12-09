@@ -112,8 +112,11 @@ impl<C: Clipboard + Send, K: KeySender + Send> Paster for ClipboardPaster<C, K> 
             log::warn!("hotkey modifiers still held; transcript left on clipboard");
             return Ok(PasteOutcome::LeftOnClipboard);
         }
-        if target.window != 0 && self.keys.foreground_window() != target.window {
-            log::warn!("focus moved to another window; transcript left on clipboard");
+        let front = self.keys.foreground_window();
+        if target.window != 0 && front != target.window {
+            // Names the program only (never a window title), so the log says what took focus.
+            let taker = crate::foreground::process_name_of(front).unwrap_or_else(|| "unknown".into());
+            log::warn!("focus moved to another window ({taker}); transcript left on clipboard");
             return Ok(PasteOutcome::LeftOnClipboard);
         }
         let combo = target.process_name.as_deref().map(combo_for).unwrap_or(PasteCombo::CtrlV);

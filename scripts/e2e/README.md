@@ -105,8 +105,13 @@ and Utter's Settings, then:
   and that no "Z" is typed;
 - presses Reset and dictates with Ctrl+Win again.
 
-Options: `--port <n>` (default 9334) and `--exe <path>` (a built `utter.exe` somewhere else, e.g.
-under another `CARGO_TARGET_DIR`).
+Options: `--shots <dir>` (save pictures of the Shortcuts dialog there), `--port <n>` (default
+9334) and `--exe <path>` (a built `utter.exe` somewhere else, e.g. under another
+`CARGO_TARGET_DIR`).
+
+If a run fails with "nothing arrived" and the app log says `focus moved to another window
+(SomeApp.exe)`, that program came to the front while the keys were held (often you, using the PC).
+Run it again without touching anything.
 
 ## How the scripted keys work
 

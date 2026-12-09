@@ -6,7 +6,7 @@
 // Paste last transcript, and puts the shortcut back. It takes over the keyboard and focus for
 // about a minute and overwrites the clipboard: read scripts/e2e/README.md first.
 //
-// Options: --port <n> (WebView2 remote-debugging port, default 9334), --exe <path> (the built
+// Options: --shots <folder> (save pictures of the dialog), --port <n> (WebView2 remote-debugging port, default 9334), --exe <path> (the built
 // utter.exe, default src-tauri/target/debug/utter.exe).
 
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -56,6 +56,7 @@ const { values: opts } = parseArgs({
   options: {
     port: { type: "string", default: "9334" },
     exe: { type: "string" },
+    shots: { type: "string" },
     help: { type: "boolean", short: "h", default: false },
   },
 });
@@ -64,6 +65,10 @@ const EXE = path.resolve(opts.exe ?? path.join(ROOT, "src-tauri", "target", "deb
 /** Ends the run early after a FAIL that is already recorded: no more key presses, straight to
  * shutdown. (Declared up here: `main` runs before the end of the file is evaluated.) */
 class StopRun extends Error {}
+
+/** Where `--shots` saves pictures of the dialog, and the ones saved so far. */
+const SHOTS = opts.shots ? path.resolve(opts.shots) : null;
+const shotsTaken = [];
 
 const results = [];
 /** The test instance this script started; the only process it ever stops. */
@@ -77,7 +82,7 @@ process.on("SIGINT", () => {
 process.on("exit", killAppSync);
 
 if (opts.help) {
-  console.log("Usage: node scripts/e2e/shortcuts.mjs [--port 9334] [--exe <path to utter.exe>]");
+  console.log("Usage: node scripts/e2e/shortcuts.mjs [--port 9334] [--exe <path to utter.exe>] [--shots <folder for screenshots>]");
   process.exit(0);
 }
 process.exit(await main());
@@ -119,6 +124,8 @@ async function main() {
     await page.locator(".shortcuts-dialog").waitFor({ timeout: 10_000 });
     check("shortcuts start as the defaults", show(await shortcutKeys(page)) === show({ push_to_talk: ["Ctrl", "Win"], hands_free: ["Ctrl", "Win", "Space"], paste_last: ["Alt", "Shift", "Z"] }), show(await shortcutKeys(page)));
 
+    await shot(page, "1-defaults");
+
     edgeBrowser = await chromium.launch({ channel: "msedge", headless: false });
     const edge = await edgeBrowser.newPage({ viewport: null });
     await edge.goto(pathToFileURL(TARGETS).href);
@@ -136,6 +143,7 @@ async function main() {
     await record(ctx, "push_to_talk", "Ctrl+Alt");
     const keys = await shortcutKeys(page);
     check("recorded Ctrl + Alt for push to talk", show(keys.push_to_talk) === show(["Ctrl", "Alt"]), show(keys.push_to_talk));
+    await shot(page, "3-ctrl-alt-saved");
     check("the app saved it", app.lines.some((l) => /shortcuts: PushToTalk set to Ctrl\+Alt/.test(l)));
     await dictate(ctx, "hold Ctrl+Alt dictates", { keys: "Ctrl+Alt", clip: "none", expect: (r) => r.value.includes("weather") });
     await nothingHappens(ctx, "the old Ctrl+Win no longer dictates", "Ctrl+Win");
@@ -144,6 +152,7 @@ async function main() {
     await record(ctx, "paste_last", "Ctrl+Alt");
     const problem = await rowFor(page, "Paste last transcript").locator(".shortcut-problem").innerText().catch(() => "");
     check("a shortcut already in use is refused, with a reason", /Push to talk/.test(problem), show(problem));
+    await shot(page, "4-refused");
     check("the refused shortcut is unchanged", show((await shortcutKeys(page)).paste_last) === show(["Alt", "Shift", "Z"]));
     await record(ctx, "hands_free", "Esc");
     check("Esc cancels a recording and keeps the dialog open", show((await shortcutKeys(page)).hands_free) === show(["Ctrl", "Win", "Space"]) && (await page.locator(".shortcuts-dialog").isVisible()));
@@ -181,6 +190,7 @@ async function main() {
     console.log("\nApp warnings and errors:");
     for (const l of problems) console.log(`  ${l}`);
   }
+  if (shotsTaken.length) console.log(`\nScreenshots:\n${shotsTaken.map((p) => `  ${p}`).join("\n")}`);
   if (pressed) console.log("\nNOTE: this run overwrote the clipboard. Utter put back text it found there; anything else that was on it is gone.");
   const failed = results.filter((r) => !r.ok).length;
   console.log(`\n${results.length - failed} passed, ${failed} failed.`);
@@ -200,11 +210,21 @@ function rowFor(page, name) {
   return page.locator(".shortcut-row").filter({ has: page.locator(".setting-name", { hasText: new RegExp(`^${name}$`) }) });
 }
 
+/** With `--shots`, saves a picture of Utter's window as it looks now. */
+async function shot(page, name) {
+  if (!SHOTS) return;
+  fs.mkdirSync(SHOTS, { recursive: true });
+  const file = path.join(SHOTS, `shortcuts-${name}.png`);
+  await page.screenshot({ path: file });
+  shotsTaken.push(file);
+}
+
 /** Clicks a shortcut in the dialog and presses `keys` with Utter's main window in front. */
 async function record({ page }, id, keys) {
   const button = rowFor(page, NAMES[id]).locator(".shortcut-keys");
   await button.click();
   await page.locator(".shortcut-keys.is-recording").waitFor({ timeout: 5_000 });
+  if (id === "push_to_talk") await shot(page, "2-recording");
   await holdKeys({ keys, ms: 250, title: "Utter", pid: app.pid, what: `recording ${keys} for ${NAMES[id]}` });
   await page.locator(".shortcut-keys.is-recording").waitFor({ state: "detached", timeout: 5_000 }).catch(() => {
     check(`recording ${keys} for ${NAMES[id]} finished`, false, "the dialog was still waiting for keys 5 s after they were let go");
