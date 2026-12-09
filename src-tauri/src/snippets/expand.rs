@@ -93,8 +93,7 @@ pub fn expand(transcript: &str, snippets: &[Snippet]) -> Option<Expanded> {
         return Some(Expanded { plain, html: formatted.then_some(html) });
     }
     flush(&mut paras, &mut plain, &mut html);
-    let plain = paras.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>().join("
-");
+    let plain = paras.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>().join("\n");
     let html = paras.iter().map(|(_, h)| h.as_str()).collect::<String>();
     Some(Expanded { plain, html: formatted.then_some(html) })
 }
