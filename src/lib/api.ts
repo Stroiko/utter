@@ -223,3 +223,32 @@ export const themes = {
 export function onThemeChanged(handler: (tokens: ThemeTokens) => void): Promise<UnlistenFn> {
   return listen<ThemeTokens>("utter://theme", (e) => handler(e.payload));
 }
+
+/** Smart formatting's model: missing, downloading, ready, starting, running, or an error. */
+export type FormattingModel =
+  | { kind: "missing" }
+  | { kind: "downloading"; done: number; total: number }
+  | { kind: "ready" }
+  | { kind: "starting" }
+  | { kind: "running" }
+  | { kind: "error"; message: string };
+
+export interface FormattingStatus {
+  enabled: boolean;
+  /** The model can be downloaded (false until the release is published). */
+  published: boolean;
+  model: FormattingModel;
+  size_bytes: number;
+}
+
+export const formatting = {
+  status: () => invoke<FormattingStatus>("formatting_status"),
+  setEnabled: (on: boolean) => invoke<FormattingStatus>("formatting_set_enabled", { on }),
+  download: () => invoke<FormattingStatus>("formatting_download"),
+  cancelDownload: () => invoke<void>("formatting_cancel_download"),
+  remove: () => invoke<FormattingStatus>("formatting_remove"),
+};
+
+export function onFormattingStatus(handler: (s: FormattingStatus) => void): Promise<UnlistenFn> {
+  return listen<FormattingStatus>("utter://formatting", (e) => handler(e.payload));
+}

@@ -40,6 +40,10 @@ To check accuracy on your own voice, turn on audio saving in Settings, mark a fe
   (Q5_K_M) published by the transcribe.cpp project, also CC-BY-4.0.
 - Speech engine: [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT), whose
   phrase boosting powers Utter's personal dictionary.
+- Smart formatting (optional): Utter's cleanup model is a fine-tune of
+  [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) (Apache-2.0, by the Qwen team), run with
+  [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). The training scripts are in `training/`;
+  the model file is published as a GitHub Release asset with Qwen's licence.
 - Architecture inspired by [Handy](https://github.com/cjpais/Handy) (MIT).
 
 ## License
