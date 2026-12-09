@@ -101,17 +101,21 @@ impl<C: Clipboard + Send, K: KeySender + Send> Paster for ClipboardPaster<C, K> 
             log::info!("no text box has focus; not pasting");
             return Ok(PasteOutcome::NoTextField);
         }
+        log::debug!("step: text box checked");
         let previous = self.clipboard.get_text();
+        log::debug!("step: clipboard read");
         match &payload.html {
             Some(html) => self.clipboard.set_html(html, &payload.plain)?,
             None => self.clipboard.set_text(&payload.plain)?,
         }
+        log::debug!("step: clipboard set");
 
         // Holding Win while we send Ctrl+V would open clipboard history instead of pasting.
         if !self.keys.wait_for_modifiers_released() {
             log::warn!("hotkey modifiers still held; transcript left on clipboard");
             return Ok(PasteOutcome::LeftOnClipboard);
         }
+        log::debug!("step: keys released");
         let front = self.keys.foreground_window();
         if target.window != 0 && front != target.window {
             // Names the program only (never a window title), so the log says what took focus.
