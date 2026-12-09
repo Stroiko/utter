@@ -15,6 +15,8 @@ const SHIFT_INSERT_APPS: &[&str] = &[
     "conhost.exe",
     "wezterm-gui.exe",
     "alacritty.exe",
+    "mintty.exe",
+    "putty.exe",
 ];
 
 /// Terminals and editors with built-in terminals, where a pasted line break can run a command.
@@ -39,6 +41,7 @@ mod tests {
         assert_eq!(combo_for("Code.exe"), PasteCombo::ShiftInsert);
         assert_eq!(combo_for("windowsterminal.exe"), PasteCombo::ShiftInsert);
         assert_eq!(combo_for("Cursor.exe"), PasteCombo::ShiftInsert);
+        assert!(is_terminal("mintty.exe"), "Git Bash");
     }
 
     #[test]

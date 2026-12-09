@@ -410,6 +410,10 @@ mod tests {
         d.set_cleaner(Box::new(crate::fillers::remove));
         hold(&mut d, Some("WindowsTerminal.exe"), 80).unwrap();
         assert_eq!(pasted(&log), vec!["paste(cd er, Some(\"WindowsTerminal.exe\"))"]);
+        let (mut d, log) = dictation("cd er");
+        d.set_cleaner(Box::new(crate::fillers::remove));
+        hold(&mut d, Some("mintty.exe"), 80).unwrap();
+        assert_eq!(pasted(&log), vec!["paste(cd er, Some(\"mintty.exe\"))"], "Git Bash");
     }
 
     #[test]
