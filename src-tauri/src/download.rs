@@ -27,15 +27,13 @@ pub fn finish_download(part: &Path, dest: &Path, expected_len: u64, expected_sha
         anyhow::ensure!(sha256_file(part)? == expected_sha256, "the downloaded file didn't match its checksum");
         Ok(())
     };
-    if let Err(e) = check() {
+    // `rename` replaces an existing `dest`. If the check or the move fails (say, antivirus holds
+    // the file), the download is deleted rather than left behind.
+    let result = check().and_then(|()| std::fs::rename(part, dest).map_err(Into::into));
+    if result.is_err() {
         let _ = std::fs::remove_file(part);
-        return Err(e);
     }
-    if dest.exists() {
-        std::fs::remove_file(dest)?;
-    }
-    std::fs::rename(part, dest)?;
-    Ok(())
+    result
 }
 
 /// Downloads `url` to `dest`, reporting (bytes so far, total). Stops early when `cancel` is set.
@@ -72,8 +70,10 @@ pub fn download_to(
             if n == 0 {
                 break;
             }
-            file.write_all(&buf[..n])?;
             done += n as u64;
+            // A server sending more than the file's size is wrong; stop rather than fill the disk.
+            anyhow::ensure!(done <= bytes, "the download was larger than expected");
+            file.write_all(&buf[..n])?;
             progress(done, bytes);
         }
         file.flush()?;

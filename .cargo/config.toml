@@ -4,5 +4,7 @@
 # crashes on every PC without AVX-512 (STATUS_ILLEGAL_INSTRUCTION, seen on a Ryzen 1800X).
 # The floor is AVX2 + FMA + F16C + BMI2: Intel Haswell (2013) and newer, every AMD Ryzen.
 # asr::cpu_supported() checks the same set at startup so older CPUs get a message, not a crash.
+# It lives at the repo root so every cargo run inside the repo picks it up (cargo reads config
+# from the current directory upward, not from --manifest-path).
 # A changed value rebuilds transcribe-cpp-sys (its build script watches this variable).
 TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON -DGGML_AVX_VNNI=OFF -DGGML_AVX512=OFF -DGGML_AVX512_VBMI=OFF -DGGML_AVX512_VNNI=OFF -DGGML_AVX512_BF16=OFF"

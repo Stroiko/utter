@@ -6,16 +6,19 @@ mod parakeet;
 pub use model_paths::{default_model_dir, MODEL_FILE};
 pub use parakeet::ParakeetTranscriber;
 
-/// The speech engine is built for x86-64 with AVX2, FMA, F16C and BMI2 (see `.cargo/config.toml`);
-/// on a CPU without them it would crash with an illegal instruction. `Err` names what's missing.
+/// The speech engine is built for x86-64 with SSE4.2, AVX2, FMA, F16C and BMI1/2 (see the repo's
+/// `.cargo/config.toml`; MSVC's /arch:AVX2 also emits BMI1). On a CPU without them it would crash
+/// with an illegal instruction. `Err` names what's missing.
 pub fn cpu_supported() -> Result<(), String> {
     #[cfg(target_arch = "x86_64")]
     {
         let missing: Vec<&str> = [
+            ("SSE4.2", std::arch::is_x86_feature_detected!("sse4.2")),
             ("AVX", std::arch::is_x86_feature_detected!("avx")),
             ("AVX2", std::arch::is_x86_feature_detected!("avx2")),
             ("FMA", std::arch::is_x86_feature_detected!("fma")),
             ("F16C", std::arch::is_x86_feature_detected!("f16c")),
+            ("BMI1", std::arch::is_x86_feature_detected!("bmi1")),
             ("BMI2", std::arch::is_x86_feature_detected!("bmi2")),
         ]
         .into_iter()

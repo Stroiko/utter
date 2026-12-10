@@ -9,4 +9,17 @@
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Utter"
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "Utter"
   ${EndIf}
+  ; "Delete app data" (never during an update): Utter's own files in %LOCALAPPDATA%\Utter, named
+  ; one by one because that folder may also be the install folder: the history database, saved
+  ; audio, the downloaded models and installers. Then the folder itself, only if nothing is left.
+  ${If} $DeleteAppDataCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+    Delete "$LOCALAPPDATA\Utter\utter.db"
+    Delete "$LOCALAPPDATA\Utter\utter.db-wal"
+    Delete "$LOCALAPPDATA\Utter\utter.db-shm"
+    RMDir /r "$LOCALAPPDATA\Utter\audio"
+    RMDir /r "$LOCALAPPDATA\Utter\models"
+    RMDir /r "$LOCALAPPDATA\Utter\updates"
+    RMDir "$LOCALAPPDATA\Utter"
+  ${EndIf}
 !macroend
