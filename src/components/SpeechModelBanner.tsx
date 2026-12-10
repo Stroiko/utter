@@ -15,7 +15,8 @@ export function SpeechModelBanner() {
     };
   }, []);
 
-  if (!state || state.kind === "ready") return null;
+  // "missing" only lasts until the download starts (or the CPU check reports why it never will).
+  if (!state || state.kind === "ready" || state.kind === "missing") return null;
 
   if (state.kind === "error") {
     return (

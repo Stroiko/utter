@@ -6,6 +6,32 @@ mod parakeet;
 pub use model_paths::{default_model_dir, MODEL_FILE};
 pub use parakeet::ParakeetTranscriber;
 
+/// The speech engine is built for x86-64 with AVX2, FMA, F16C and BMI2 (see `.cargo/config.toml`);
+/// on a CPU without them it would crash with an illegal instruction. `Err` names what's missing.
+pub fn cpu_supported() -> Result<(), String> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let missing: Vec<&str> = [
+            ("AVX", std::arch::is_x86_feature_detected!("avx")),
+            ("AVX2", std::arch::is_x86_feature_detected!("avx2")),
+            ("FMA", std::arch::is_x86_feature_detected!("fma")),
+            ("F16C", std::arch::is_x86_feature_detected!("f16c")),
+            ("BMI2", std::arch::is_x86_feature_detected!("bmi2")),
+        ]
+        .into_iter()
+        .filter(|(_, ok)| !ok)
+        .map(|(name, _)| name)
+        .collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "This PC's processor doesn't support {}, which Utter's speech engine needs (Intel from 2013 or any AMD Ryzen).",
+                missing.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Turns 16 kHz mono f32 samples into text. `vocabulary` is the user's dictionary: the decoder
 /// favours these words when it is unsure (word boosting), without changing the model.
 pub trait Transcriber: Send {
@@ -16,4 +42,12 @@ pub trait Transcriber: Send {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Device {
     Cpu,
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_build_pc_meets_the_cpu_floor() {
+        assert_eq!(super::cpu_supported(), Ok(()));
+    }
 }

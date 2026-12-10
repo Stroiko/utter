@@ -25,6 +25,7 @@ ships with the VS Build Tools). Then:
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\fetch-model.ps1   # ~540 MB, once
 powershell -ExecutionPolicy Bypass -File scripts\fetch-llama.ps1   # ~47 MB, once (smart formatting's server)
+powershell -ExecutionPolicy Bypass -File scripts\fetch-vcruntime.ps1   # after fetch-llama; before building an installer
 pnpm install
 pnpm tauri dev
 ```
@@ -47,6 +48,9 @@ To check accuracy on your own voice, turn on audio saving in Settings, mark a fe
   [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) (Apache-2.0, by the Qwen team), run with
   [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). The training scripts are in `training/`;
   the model file is published as a GitHub Release asset with Qwen's licence.
+- The installer includes Microsoft's Visual C++ runtime DLLs (`msvcp140.dll`, `vcruntime140.dll`,
+  `vcruntime140_1.dll`), redistributed as Microsoft permits, so Utter runs on PCs without the VC++
+  Redistributable.
 - Architecture inspired by [Handy](https://github.com/cjpais/Handy) (MIT).
 
 ## License
