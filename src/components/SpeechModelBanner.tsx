@@ -7,10 +7,23 @@ const mb = (bytes: number) => `${Math.round(bytes / 1_000_000)} MB`;
 export function SpeechModelBanner() {
   const [state, setState] = useState<SpeechModelState | null>(null);
 
+  // Events are the source of truth. The status snapshot is read only after the listener is in
+  // place, and used only if no event has arrived since (an event is always newer).
   useEffect(() => {
-    const off = onSpeechModel(setState);
-    speechModel.status().then(setState).catch(() => {});
+    let heard = false;
+    let live = true;
+    const off = onSpeechModel((s) => {
+      heard = true;
+      setState(s);
+    });
+    off
+      .then(() => speechModel.status())
+      .then((s) => {
+        if (live && !heard) setState(s);
+      })
+      .catch(() => {});
     return () => {
+      live = false;
       off.then((f) => f());
     };
   }, []);
@@ -29,7 +42,9 @@ export function SpeechModelBanner() {
           <button
             type="button"
             className="btn-honey"
-            onClick={() => speechModel.retry().then(setState).catch(() => {})}
+            // The reply is a snapshot that can be older than the events the retry emits (a fast
+            // failure), so the banner follows the events only.
+            onClick={() => speechModel.retry().catch(() => {})}
           >
             Retry
           </button>
