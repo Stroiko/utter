@@ -1,16 +1,15 @@
-# Dev-only: downloads the speech model Utter uses. The app itself will do this on first run
-# (installer milestone); this script is for development.
+# Dev-only: downloads the speech model Utter uses. The app does this itself on its first run
+# (src-tauri/src/speech_model.rs); this script is for development.
 #
 # Model: NVIDIA Parakeet TDT 0.6B v2 (CC-BY-4.0), https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2
 # NVIDIA publishes a .nemo checkpoint; Utter runs the Q5_K_M GGUF conversion published by the
 # transcribe.cpp project (also CC-BY-4.0) at https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v2-gguf,
-# pinned to one commit and checked against a pinned SHA-256.
+# re-hosted unchanged on Utter's GitHub release `speech-model-v1` and checked against a pinned SHA-256.
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest is very slow with the progress bar on
 
-$Repo   = 'handy-computer/parakeet-tdt-0.6b-v2-gguf'
-$Commit = '58239cf6d0ecb0af921e7936c1e5e0a8dba91dbb'
+$Release = 'https://github.com/Stroiko/utter/releases/download/speech-model-v1'
 $Dest   = Join-Path $env:LOCALAPPDATA 'Utter\models\parakeet-tdt-0.6b-v2-gguf'
 
 $Files = [ordered]@{
@@ -26,7 +25,7 @@ foreach ($name in $Files.Keys) {
         Write-Host "ok (cached)  $name"
         continue
     }
-    $url = "https://huggingface.co/$Repo/resolve/$Commit/$name"
+    $url = "$Release/$name"
     Write-Host "downloading  $name"
     Invoke-WebRequest -Uri $url -OutFile "$path.part" -UseBasicParsing
     $actual = (Get-FileHash "$path.part" -Algorithm SHA256).Hash.ToLower()

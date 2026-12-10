@@ -246,6 +246,22 @@ export function onThemeChanged(handler: (tokens: ThemeTokens) => void): Promise<
   return listen<ThemeTokens>("utter://theme", (e) => handler(e.payload));
 }
 
+/** The speech model, downloaded on the first run. Dictation starts once it's ready. */
+export type SpeechModelState =
+  | { kind: "missing" }
+  | { kind: "downloading"; done: number; total: number }
+  | { kind: "ready" }
+  | { kind: "error"; message: string };
+
+export const speechModel = {
+  status: () => invoke<SpeechModelState>("speech_model_status"),
+  retry: () => invoke<SpeechModelState>("speech_model_download"),
+};
+
+export function onSpeechModel(handler: (s: SpeechModelState) => void): Promise<UnlistenFn> {
+  return listen<SpeechModelState>("utter://speech-model", (e) => handler(e.payload));
+}
+
 /** Smart formatting's model: missing, downloading, ready, starting, running, or an error. */
 export type FormattingModel =
   | { kind: "missing" }

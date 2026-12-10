@@ -3,6 +3,7 @@ pub mod asr;
 pub mod audio;
 pub mod commands;
 pub mod copy_card;
+pub mod download;
 pub mod corrections;
 pub mod engine;
 pub mod errors;
@@ -18,6 +19,7 @@ pub mod hotkey;
 pub mod paste;
 pub mod pipeline;
 pub mod snippets;
+pub mod speech_model;
 pub mod store;
 pub mod style;
 pub mod theme;
@@ -103,6 +105,13 @@ pub fn run() {
             app.manage(formatting.clone());
             formatting.resume();
             let formatter = formatting.formatter();
+            // The speech model: downloaded on the first run, from Utter's own release.
+            let events = handle.clone();
+            let speech = speech_model::SpeechModel::new(Box::new(move |state| {
+                let _ = events.emit("utter://speech-model", state);
+            }));
+            app.manage(speech.clone());
+            speech.start_download();
             let (work_tx, work_rx) = mpsc::channel::<Work>();
             let engine = Engine::new(work_tx.clone());
             app.manage(engine.clone());
@@ -115,6 +124,7 @@ pub fn run() {
             let prompt = handle.clone();
             let watcher = Watcher::spawn(engine, store.clone(), declined, Box::new(move |s| corrections::suggest::offer(&prompt, s)))?;
             std::thread::Builder::new().name("utter-dictation".into()).spawn(move || {
+                speech.wait_ready();
                 if let Err(e) = dictation_loop(handle.clone(), store, watcher, formatter, work_tx, work_rx) {
                     log::error!("dictation unavailable: {e:#}");
                     handle.state::<AppErrors>().report(&handle, ErrorKind::Dictation, format!("{e:#}"));
@@ -127,6 +137,9 @@ pub fn run() {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 if let Some(fm) = window.app_handle().try_state::<Arc<formatting::manager::FormattingManager>>() {
                     fm.shutdown();
+                }
+                if let Some(speech) = window.app_handle().try_state::<Arc<speech_model::SpeechModel>>() {
+                    speech.cancel();
                 }
                 window.app_handle().exit(0);
             }
@@ -163,6 +176,8 @@ pub fn run() {
             commands::mic_list,
             commands::theme_get,
             commands::theme_set,
+            commands::speech_model_status,
+            commands::speech_model_download,
             commands::formatting_status,
             commands::formatting_set_enabled,
             commands::formatting_download,

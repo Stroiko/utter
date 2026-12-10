@@ -282,6 +282,19 @@ pub fn formatting_download(fm: Formatting) -> crate::formatting::manager::Format
     fm.status()
 }
 
+/// The speech model: ready, missing, downloading (first run), or a failed download.
+#[tauri::command]
+pub fn speech_model_status(speech: State<'_, Arc<crate::speech_model::SpeechModel>>) -> crate::speech_model::SpeechModelState {
+    speech.state()
+}
+
+/// Retries the speech model download after a failure.
+#[tauri::command]
+pub fn speech_model_download(speech: State<'_, Arc<crate::speech_model::SpeechModel>>) -> crate::speech_model::SpeechModelState {
+    speech.start_download();
+    speech.state()
+}
+
 #[tauri::command(async)]
 pub fn formatting_cancel_download(fm: Formatting) {
     fm.cancel_download();

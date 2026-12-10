@@ -7,6 +7,7 @@ import { Insights } from "./pages/Insights";
 import { Settings } from "./pages/Settings";
 import { Snippets } from "./pages/Snippets";
 import { Style } from "./pages/Style";
+import { SpeechModelBanner } from "./components/SpeechModelBanner";
 import { TestingDialog } from "./components/TestingDialog";
 import { TitleBar } from "./components/TitleBar";
 import { appErrors, onAppError, type AppError, type HistoryEntry } from "./lib/api";
@@ -37,6 +38,7 @@ export default function App() {
       <main className="main">
         <TitleBar />
         <div className="main-body">
+          <SpeechModelBanner />
           {appError && (
             <div className="app-error" role="alert">
               <strong>{ERROR_HEADLINE[appError.kind]}</strong>
