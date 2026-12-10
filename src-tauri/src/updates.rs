@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-/// The GitHub repository releases come from ("owner/name"). `None` until the repository is public;
-/// until then the button says there's nothing published yet.
-pub const RELEASE_REPO: Option<&str> = None;
+/// The GitHub repository releases come from ("owner/name"). `None` means the button says there's
+/// nothing published yet.
+pub const RELEASE_REPO: Option<&str> = Some("Stroiko/utter");
 
 /// An update is downloading or starting. One at a time; Utter quits once it has started.
 pub static INSTALLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
