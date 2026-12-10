@@ -4,10 +4,11 @@ Loss is on the answer only (the system prompt and the dictation are masked). Thi
 same way the app will run it. Settings follow small public dictation-cleanup fine-tunes:
 LoRA r16 / alpha 32 / dropout 0.05 on all linear layers, lr 2e-4 cosine, 2 epochs.
 
-Run: <venv>/python training/train.py   (writes out/merged/)
+Run: <venv>/python training/train.py   (writes out/merged/; set UTTER_BASE_MODEL to use a local copy)
 """
 
 import json
+import os
 import pathlib
 import random
 import sys
@@ -17,7 +18,8 @@ from peft import LoraConfig, get_peft_model
 from transformers import AutoModelForCausalLM, AutoTokenizer, Trainer, TrainingArguments
 
 HERE = pathlib.Path(__file__).parent
-BASE = pathlib.Path("C:/Users/Kevin/utter-training/models/qwen3-0.6b")
+# A local copy of Qwen3-0.6B, or the Hugging Face id (downloaded on first use).
+BASE = os.environ.get("UTTER_BASE_MODEL", "Qwen/Qwen3-0.6B")
 OUT = HERE / "out"
 MAX_LEN = 512
 SYSTEM = "Format this dictation. Add quotation marks, list layout and self-corrections where needed; otherwise return it unchanged."
