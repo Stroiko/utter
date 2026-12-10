@@ -38,7 +38,9 @@ To check accuracy on your own voice, turn on audio saving in Settings, mark a fe
 - Speech recognition: [NVIDIA Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2),
   licensed under [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/). Model by NVIDIA.
   Utter uses the [GGUF conversion](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v2-gguf)
-  (Q5_K_M) published by the transcribe.cpp project, also CC-BY-4.0.
+  (Q5_K_M) published by the transcribe.cpp project, also CC-BY-4.0. Utter downloads it once, on first
+  run, from this repository's [`speech-model-v1`](https://github.com/Stroiko/utter/releases/tag/speech-model-v1)
+  release, where it's re-hosted unchanged.
 - Speech engine: [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT), whose
   phrase boosting powers Utter's personal dictionary.
 - Smart formatting (optional): Utter's cleanup model is a fine-tune of

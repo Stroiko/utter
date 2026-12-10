@@ -1025,6 +1025,36 @@ input {
 
 /* App-level error banner */
 
+.speech-model {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 640px;
+  margin-bottom: 28px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.speech-model[role="alert"] {
+  border-color: var(--danger);
+  background: var(--danger-surface);
+}
+
+.speech-model-detail {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.speech-model-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
 .app-error {
   display: grid;
   grid-template-columns: 1fr auto;
