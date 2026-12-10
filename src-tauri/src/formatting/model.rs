@@ -11,9 +11,9 @@ pub const MODEL_FILE: &str = "utter-cleanup-v2-q4_k_m.gguf";
 /// Cleanup model v2 (2026-12-09): formats messy speech-recognition punctuation; see training/.
 pub const MODEL_SHA256: &str = "0d6c9e0b22b1d1f619b915d80d13bcd249549257526e39f93374c865d1fd3f90";
 pub const MODEL_BYTES: u64 = 396_704_608;
-/// The GitHub Release asset. A placeholder until the repo exists (Kevin, 2026-12-08); then:
-/// `https://github.com/<owner>/<repo>/releases/download/cleanup-model-v2/utter-cleanup-v2-q4_k_m.gguf`.
-pub const RELEASE_URL: Option<&str> = None;
+/// The GitHub Release asset (tag `cleanup-model-v2`, published with Qwen's licence).
+pub const RELEASE_URL: Option<&str> =
+    Some("https://github.com/Stroiko/utter/releases/download/cleanup-model-v2/utter-cleanup-v2-q4_k_m.gguf");
 
 /// `UTTER_CLEANUP_MODEL` (a local file, for development before the release is public), else
 /// `%LOCALAPPDATA%\Utter\models\cleanup\<MODEL_FILE>`.
