@@ -1,3 +1,4 @@
+// Needs the speech model and the clips from scripts/make-fixtures.ps1; run with `cargo test -- --ignored`.
 use std::path::Path;
 use utter_lib::asr::{default_model_dir, Device, ParakeetTranscriber, Transcriber};
 

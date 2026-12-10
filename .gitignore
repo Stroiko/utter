@@ -7,9 +7,10 @@ models/
 
 .superpowers/
 src-tauri/target/
+src-tauri/target-*/
 src-tauri/gen/
 *.wav
-!src-tauri/tests/fixtures/*.wav
+# Speech test clips are generated locally: scripts/make-fixtures.ps1
 # Logs
 logs
 *.log
