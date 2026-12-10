@@ -38,3 +38,5 @@ dist-ssr
 
 # llama.cpp server for smart formatting (scripts/fetch-llama.ps1)
 src-tauri/binaries/llama/
+# Visual C++ runtime DLLs shipped next to the programs (scripts/fetch-vcruntime.ps1)
+src-tauri/binaries/vcruntime/

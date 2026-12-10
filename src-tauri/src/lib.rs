@@ -111,7 +111,14 @@ pub fn run() {
                 let _ = events.emit("utter://speech-model", state);
             }));
             app.manage(speech.clone());
-            speech.start_download();
+            // On a CPU below the engine's floor, say so instead of crashing (and skip the download).
+            let cpu = asr::cpu_supported();
+            if let Err(why) = &cpu {
+                log::error!("dictation unavailable: {why}");
+                handle.state::<AppErrors>().report(&handle, ErrorKind::Dictation, why.clone());
+            } else {
+                speech.start_download();
+            }
             let (work_tx, work_rx) = mpsc::channel::<Work>();
             let engine = Engine::new(work_tx.clone());
             app.manage(engine.clone());
@@ -124,6 +131,9 @@ pub fn run() {
             let prompt = handle.clone();
             let watcher = Watcher::spawn(engine, store.clone(), declined, Box::new(move |s| corrections::suggest::offer(&prompt, s)))?;
             std::thread::Builder::new().name("utter-dictation".into()).spawn(move || {
+                if cpu.is_err() {
+                    return;
+                }
                 speech.wait_ready();
                 if let Err(e) = dictation_loop(handle.clone(), store, watcher, formatter, work_tx, work_rx) {
                     log::error!("dictation unavailable: {e:#}");
