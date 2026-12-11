@@ -64,7 +64,7 @@ impl Indicator {
             std::thread::sleep(TICK);
             // `recording` is only set while the pill is on and showing.
             if ticker.recording.load(Ordering::Relaxed) {
-                let _ = ticker.app.emit_to(WINDOW, "utter://level", meter.get());
+                let _ = ticker.app.emit_to(WINDOW, "utter://level", meter.take());
             }
         })?;
         Ok(indicator)
