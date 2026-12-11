@@ -1765,9 +1765,10 @@ body.indicator-body #root {
 
 /* Settings > Formatting */
 
+/* The model row, notice and credits sit below the setting's divider line: keep clear of it. */
 .formatting-pending {
   max-width: 640px;
-  margin: 0 0 10px;
+  margin: 14px 0 0;
   padding: 10px 14px;
   border: 1px solid var(--honey);
   border-radius: 10px;
@@ -1781,7 +1782,11 @@ body.indicator-body #root {
   gap: 12px;
   min-height: 34px;
   max-width: 640px;
-  margin-top: -4px;
+  margin-top: 14px;
+}
+
+.formatting-pending + .formatting-model {
+  margin-top: 10px;
 }
 
 .formatting-progress {
@@ -1792,7 +1797,7 @@ body.indicator-body #root {
 }
 
 .formatting-credits {
-  margin-top: 6px;
+  margin: 10px 0 20px;
 }
 
 /* Style */
