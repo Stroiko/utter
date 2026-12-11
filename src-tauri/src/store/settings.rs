@@ -14,6 +14,8 @@ const THEME: &str = "theme";
 const SHORTCUTS: &str = "shortcuts";
 const SMART_FORMATTING: &str = "smart_formatting";
 const STYLES: &str = "styles";
+const CLOSE_TO_TRAY: &str = "close_to_tray";
+const TRAY_NOTICE_SEEN: &str = "tray_notice_seen";
 
 impl Store {
     fn setting(&self, key: &str) -> anyhow::Result<Option<String>> {
@@ -86,6 +88,25 @@ impl Store {
 
     pub fn set_show_indicator(&self, on: bool) -> anyhow::Result<()> {
         self.set_setting(SHOW_INDICATOR, if on { "1" } else { "0" })
+    }
+
+    /// Does closing the window keep Utter running in the tray (rather than quit)? On unless the
+    /// user turned it off.
+    pub fn close_to_tray(&self) -> anyhow::Result<bool> {
+        Ok(self.setting(CLOSE_TO_TRAY)?.as_deref() != Some("0"))
+    }
+
+    pub fn set_close_to_tray(&self, on: bool) -> anyhow::Result<()> {
+        self.set_setting(CLOSE_TO_TRAY, if on { "1" } else { "0" })
+    }
+
+    /// Has the one-time "Utter is still running" notice been shown?
+    pub fn tray_notice_seen(&self) -> anyhow::Result<bool> {
+        Ok(self.setting(TRAY_NOTICE_SEEN)?.as_deref() == Some("1"))
+    }
+
+    pub fn set_tray_notice_seen(&self) -> anyhow::Result<()> {
+        self.set_setting(TRAY_NOTICE_SEEN, "1")
     }
 
     /// Run dictations through the cleanup model? Off unless the user turned it on.
@@ -187,6 +208,24 @@ mod tests {
         assert!(!s.remove_fillers().unwrap());
         s.set_remove_fillers(true).unwrap();
         assert!(s.remove_fillers().unwrap());
+    }
+
+    #[test]
+    fn close_to_tray_defaults_on_and_roundtrips() {
+        let s = Store::open_in_memory().unwrap();
+        assert!(s.close_to_tray().unwrap());
+        s.set_close_to_tray(false).unwrap();
+        assert!(!s.close_to_tray().unwrap());
+        s.set_close_to_tray(true).unwrap();
+        assert!(s.close_to_tray().unwrap());
+    }
+
+    #[test]
+    fn the_tray_notice_is_unseen_until_marked() {
+        let s = Store::open_in_memory().unwrap();
+        assert!(!s.tray_notice_seen().unwrap());
+        s.set_tray_notice_seen().unwrap();
+        assert!(s.tray_notice_seen().unwrap());
     }
 
     #[test]

@@ -23,6 +23,7 @@ pub mod speech_model;
 pub mod store;
 pub mod style;
 pub mod theme;
+pub mod tray;
 pub mod window_frame;
 
 use std::path::Path;
@@ -53,44 +54,44 @@ pub fn run() {
         // Shortcuts dialog never hears the keys it's recording.
         .device_event_filter(tauri::DeviceEventFilter::Always);
     // One Utter at a time (two would both hook the keyboard). Opening it again brings the running
-    // one's window forward. Registered first, as the plugin requires. A test copy with its own
-    // data folder is allowed alongside.
+    // one's window forward, also out of the tray. Registered first, as the plugin requires. A test
+    // copy with its own data folder is allowed alongside.
     if !autostart::isolated() {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(main) = app.get_webview_window("main") {
-                let _ = main.unminimize();
-                let _ = main.show();
-                let _ = main.set_focus();
-            }
-        }));
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| tray::show_main(app)));
     }
     builder
         .setup(|app| {
             let handle = app.handle().clone();
             app.manage(AppErrors::default());
             let store = Arc::new(open_store(&handle));
-            let at_login = autostart::launched_at_login(std::env::args());
-            app.manage(autostart::LoginLaunch(at_login));
+            // Without a tray icon (Windows refused it), Utter behaves as it did before it had one:
+            // the window always opens, and closing it quits.
+            if let Err(e) = tray::create(&handle) {
+                log::warn!("tray: no tray icon ({e:#}); closing the window will quit Utter");
+            }
+            let in_tray = autostart::launched_at_login(std::env::args()) && tray::present(&handle);
+            app.manage(tray::StartsInTray(in_tray));
             // Start with Windows is on by default. A failure only costs the default; Settings can still turn it on.
             if let Err(e) = autostart::on_start(&autostart::RunKey, autostart::installed()) {
                 log::warn!("autostart: couldn't update the sign-in entry: {e:#}");
             }
             // The main window starts hidden so neither its Windows border nor the wrong theme
             // colour ever paints. The page shows it once the theme's colours are applied; this
-            // timer is the fallback if that never happens.
+            // timer is the fallback if that never happens. Started by Windows at sign-in, it
+            // stays hidden until the user opens it from the tray.
             if let Some(main) = app.get_webview_window("main") {
                 window_frame::hide_border(&main, theme::page_color(&store.theme()));
                 apply_window_theme(&handle, &store.theme());
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(2500));
-                    if !main.is_visible().unwrap_or(true) {
-                        log::warn!("window: page didn't show itself; showing it anyway");
-                        if at_login {
-                            let _ = main.minimize();
+                if !in_tray {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(2500));
+                        // Hidden because the user already closed it to the tray: leave it there.
+                        if !main.is_visible().unwrap_or(true) && !tray::closed_to_tray() {
+                            log::warn!("window: page didn't show itself; showing it anyway");
+                            let _ = main.show();
                         }
-                        let _ = main.show();
-                    }
-                });
+                    });
+                }
             }
             app.manage(store.clone());
             // Smart formatting (optional cleanup model): off unless the user turned it on.
@@ -142,16 +143,22 @@ pub fn run() {
             })?;
             Ok(())
         })
-        // The prompt and indicator windows stay alive (hidden), so closing the main window must quit Utter.
         .on_window_event(|window, event| {
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-                if let Some(fm) = window.app_handle().try_state::<Arc<formatting::manager::FormattingManager>>() {
-                    fm.shutdown();
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                // Closing the window (its X, Alt+F4, the taskbar) hides it; Utter keeps dictating
+                // from the tray until "Quit Utter" there. Unless the user chose in Settings that
+                // closing quits: then the window closes for real.
+                tauri::WindowEvent::CloseRequested { api, .. } if tray::keeps_running_on_close(window.app_handle()) => {
+                    api.prevent_close();
+                    tray::close_to_tray(window);
                 }
-                if let Some(speech) = window.app_handle().try_state::<Arc<speech_model::SpeechModel>>() {
-                    speech.cancel();
-                }
-                window.app_handle().exit(0);
+                // The prompt and indicator windows stay alive (hidden), so a main window that is
+                // really gone must quit Utter.
+                tauri::WindowEvent::Destroyed => tray::quit(window.app_handle()),
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -176,9 +183,12 @@ pub fn run() {
             commands::settings_set_learn_corrections,
             commands::settings_set_mic,
             commands::settings_set_show_indicator,
+            commands::settings_set_close_to_tray,
+            commands::tray_notice_ready,
+            commands::tray_notice_close,
             commands::autostart_get,
             commands::autostart_set,
-            commands::launched_at_login,
+            commands::stays_in_tray,
             commands::settings_set_remove_fillers,
             commands::update_check,
             commands::update_install,
@@ -206,8 +216,21 @@ pub fn run() {
             commands::suggestion_accept,
             commands::suggestion_dismiss
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        // However Utter ends (Quit in the tray, its window closed for good, an update, Windows
+        // signing out, the installer asking it to stop), stop what it started first.
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                log::info!("quitting");
+                if let Some(fm) = app.try_state::<Arc<formatting::manager::FormattingManager>>() {
+                    fm.shutdown();
+                }
+                if let Some(speech) = app.try_state::<Arc<speech_model::SpeechModel>>() {
+                    speech.cancel();
+                }
+            }
+        });
 }
 
 /// The theme's page colour on the main window's frame strip and background (seen before the page

@@ -83,9 +83,6 @@ pub fn launched_at_login(args: impl IntoIterator<Item = String>) -> bool {
     args.into_iter().any(|a| a == LOGIN_FLAG)
 }
 
-/// Whether Windows started this run at sign-in. Managed as app state.
-pub struct LoginLaunch(pub bool);
-
 /// The Run value's name. windows/hooks.nsh deletes it on uninstall, so keep them equal.
 pub const ENTRY_NAME: &str = "Utter";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";

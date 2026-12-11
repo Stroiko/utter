@@ -6,6 +6,15 @@ no subscription, no telemetry, and no graphics card required.
 
 **Status:** in development.
 
+## Runs in the system tray
+
+Closing Utter's window doesn't stop dictation: Utter keeps running in the system tray (on
+Windows 11, new icons start under the **^** arrow next to the clock; drag Utter's onto the taskbar
+to keep it in view), and says so the first time. Click the icon to open the window again;
+right-click it and choose **Quit Utter** to stop Utter completely. Started with Windows, Utter goes
+straight to the tray without opening a window. To have the window's close button quit Utter
+instead, turn off Settings → Startup and tray → "Keep Utter running when I close the window".
+
 ## Learning from your corrections
 
 If you retype a word right after Utter pastes it (say "reducibility" → "Medusa"), Utter offers to

@@ -160,14 +160,14 @@ export function Settings() {
         </button>
       </div>
 
-      <h2 className="settings-section">Startup</h2>
+      <h2 className="settings-section">Startup and tray</h2>
       <div className="setting">
         <div>
           <label htmlFor="start-with-windows" className="setting-name">
             Start with Windows
           </label>
           <p className="setting-help">
-            Utter opens minimized when you sign in, so dictation is ready without opening it yourself.
+            Utter starts in the system tray when you sign in, so dictation is ready without opening it yourself.
           </p>
         </div>
         <button
@@ -177,6 +177,28 @@ export function Settings() {
           className="switch"
           disabled={startWithWindows === null}
           onClick={() => startWithWindows !== null && setStartWithWindows(!startWithWindows)}
+        >
+          <span className="switch-knob" />
+        </button>
+      </div>
+      <div className="setting">
+        <div>
+          <label htmlFor="close-to-tray" className="setting-name">
+            Keep Utter running when I close the window
+          </label>
+          <p className="setting-help">
+            {settings?.close_to_tray === false
+              ? "Closing the window quits Utter, and dictation stops until you open it again."
+              : "Closing the window hides Utter in the system tray, so dictation keeps working. To quit, right-click its tray icon."}
+          </p>
+        </div>
+        <button
+          id="close-to-tray"
+          role="switch"
+          aria-checked={settings?.close_to_tray ?? false}
+          className="switch"
+          disabled={!settings}
+          onClick={() => settings && save(api.setCloseToTray(!settings.close_to_tray))}
         >
           <span className="switch-knob" />
         </button>

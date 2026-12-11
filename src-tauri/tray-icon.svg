@@ -1,0 +1,14 @@
+<!-- Utter's tray icon: the app icon's bars on their own, no tile, so they stay readable at 16 px on a
+     light or dark taskbar. Drawn on a 32-unit grid (x32) with even coordinates, so the bars land on
+     whole pixels at both 32 px and 16 px.
+     After editing, render it at 32 px to src-tauri/icons/tray.png, e.g.
+       pnpm tauri icon src-tauri/tray-icon.svg -o <a temp folder>
+     and copy that folder's 32x32.png to src-tauri/icons/tray.png. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <g fill="#c47f17">
+    <rect x="64" y="320" width="128" height="384" rx="64"/>
+    <rect x="320" y="128" width="128" height="768" rx="64"/>
+    <rect x="576" y="256" width="128" height="512" rx="64"/>
+    <rect x="832" y="384" width="128" height="256" rx="64"/>
+  </g>
+</svg>

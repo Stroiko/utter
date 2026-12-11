@@ -1,0 +1,14 @@
+<!-- Utter's app icon: the sidebar's four bars (styles.css, .wordmark-bars) in honey on the cream page colour.
+     Drawn on a 32-unit grid (x32) so the bars land on whole pixels at 32 px.
+     After editing, regenerate src-tauri/icons from the repo root:
+       pnpm tauri icon src-tauri/app-icon.svg
+     then delete the icons/android and icons/ios folders it adds (Utter is Windows-only). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect x="16" y="16" width="992" height="992" rx="212" fill="#f4e7d0" stroke="#e0ccaa" stroke-width="32"/>
+  <g fill="#c47f17">
+    <rect x="160" y="384" width="128" height="256" rx="64"/>
+    <rect x="352" y="192" width="128" height="640" rx="64"/>
+    <rect x="544" y="288" width="128" height="448" rx="64"/>
+    <rect x="736" y="416" width="128" height="192" rx="64"/>
+  </g>
+</svg>

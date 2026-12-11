@@ -145,6 +145,8 @@ export interface Settings {
   show_indicator: boolean;
   /** Remove "um", "uh" and similar sounds from dictations. On by default. */
   remove_fillers: boolean;
+  /** Closing the window keeps Utter running in the tray (off: it quits). On by default. */
+  close_to_tray: boolean;
 }
 
 export const settings = {
@@ -155,14 +157,22 @@ export const settings = {
   setMic: (mic: MicInfo | null) => invoke<Settings>("settings_set_mic", { id: mic?.id ?? null, name: mic?.name ?? null }),
   setShowIndicator: (on: boolean) => invoke<Settings>("settings_set_show_indicator", { on }),
   setRemoveFillers: (on: boolean) => invoke<Settings>("settings_set_remove_fillers", { on }),
+  setCloseToTray: (on: boolean) => invoke<Settings>("settings_set_close_to_tray", { on }),
+};
+
+/** The one-time "Utter is still running" notice by the tray. */
+export const trayNotice = {
+  /** The page is coloured and ready to be shown. */
+  ready: () => invoke<void>("tray_notice_ready"),
+  close: () => invoke<void>("tray_notice_close"),
 };
 
 /** Start with Windows. On by default. Each call returns whether it's on now. */
 export const autostart = {
   get: () => invoke<boolean>("autostart_get"),
   set: (on: boolean) => invoke<boolean>("autostart_set", { on }),
-  /** Did Windows start Utter at sign-in? */
-  launchedAtLogin: () => invoke<boolean>("launched_at_login"),
+  /** Should a hidden window stay hidden? Yes if Utter started at sign-in, or was closed to the tray. */
+  staysInTray: () => invoke<boolean>("stays_in_tray"),
 };
 
 /** A word the user fixed after a paste, checked against the audio. */
