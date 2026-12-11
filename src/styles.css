@@ -1207,6 +1207,15 @@ body.suggest-body #root {
   color: var(--muted);
 }
 
+/* The tray notice (TrayNotice.tsx) is the same card with a longer message, which wraps. */
+.tray-notice .suggest-title {
+  font-weight: 650;
+}
+
+.tray-notice .suggest-detail {
+  white-space: normal;
+}
+
 /* Listening pill (its own transparent window) */
 
 html:has(.indicator-body),

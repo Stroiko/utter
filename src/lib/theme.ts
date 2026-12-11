@@ -23,12 +23,13 @@ export function followTheme({ show = false }: { show?: boolean } = {}) {
 }
 
 /**
- * Shows the main window. Started by Windows at sign-in, it opens minimized to the taskbar, unless
- * something already showed it (the user opened Utter again, or the fallback timer ran).
+ * Shows the main window, unless something already showed it (the user opened Utter again, or the
+ * fallback timer ran). Started by Windows at sign-in, or closed by the user since, it stays hidden:
+ * Utter waits in the tray.
  */
 async function reveal() {
   const win = getCurrentWindow();
   if (await win.isVisible().catch(() => false)) return;
-  if (await autostart.launchedAtLogin().catch(() => false)) await win.minimize().catch(() => {});
+  if (await autostart.staysInTray().catch(() => false)) return;
   await win.show().catch(() => {});
 }
