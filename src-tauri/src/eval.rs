@@ -1,4 +1,4 @@
-//! Word error counting for the real-voice benchmark (`examples/bench_real.rs`).
+//! Word error counting for the benchmarks (`examples/bench_real.rs`, `examples/bench_long.rs`).
 
 /// Lowercases, strips punctuation around each word (apostrophes and hyphens inside a word stay),
 /// and splits on whitespace.
@@ -13,7 +13,12 @@ pub fn normalize_words(text: &str) -> Vec<String> {
 /// number of reference words: `(edits, reference_words)`.
 pub fn word_errors(reference: &str, hypothesis: &str) -> (usize, usize) {
     let r = normalize_words(reference);
-    let h = normalize_words(hypothesis);
+    (word_edits(&r, &normalize_words(hypothesis)), r.len())
+}
+
+/// Word-level edit distance between two lists of words, compared exactly as given.
+pub fn word_edits(reference: &[String], hypothesis: &[String]) -> usize {
+    let (r, h) = (reference, hypothesis);
     let mut prev: Vec<usize> = (0..=h.len()).collect();
     for (i, rw) in r.iter().enumerate() {
         let mut cur = vec![i + 1; h.len() + 1];
@@ -23,7 +28,7 @@ pub fn word_errors(reference: &str, hypothesis: &str) -> (usize, usize) {
         }
         prev = cur;
     }
-    (prev[h.len()], r.len())
+    prev[h.len()]
 }
 
 #[cfg(test)]

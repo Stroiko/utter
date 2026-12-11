@@ -6,7 +6,7 @@
 mod resample;
 pub mod wav;
 
-pub use resample::to_mono_16k;
+pub use resample::{to_mono_16k, Stream16k};
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -22,8 +22,15 @@ use cpal::{FromSample, SampleFormat, SizedSample};
 /// Records audio between `start` and `stop`, returning 16 kHz mono f32.
 pub trait Recorder: Send {
     fn start(&mut self) -> anyhow::Result<()>;
+    /// Ends the recording and returns its audio: all of it, or what `drain` hasn't handed over yet.
     fn stop(&mut self) -> anyhow::Result<Vec<f32>>;
     fn cancel(&mut self);
+    /// Hands over the audio recorded since `start` or the last `drain`, while still recording, so
+    /// a long dictation can be transcribed as it goes. A recorder that only has its audio at the
+    /// end returns nothing here and everything from `stop`.
+    fn drain(&mut self) -> Vec<f32> {
+        Vec::new()
+    }
 }
 
 impl Recorder for Box<dyn Recorder> {
@@ -35,6 +42,9 @@ impl Recorder for Box<dyn Recorder> {
     }
     fn cancel(&mut self) {
         (**self).cancel()
+    }
+    fn drain(&mut self) -> Vec<f32> {
+        (**self).drain()
     }
 }
 
@@ -142,8 +152,8 @@ struct Session {
     /// When `start` was called, and when the first audio arrived (timing log only).
     started: Instant,
     first_audio: Arc<OnceLock<Instant>>,
-    channels: u16,
-    sample_rate: u32,
+    /// Turns what the mic delivers into 16 kHz mono, a stretch at a time.
+    convert: Stream16k,
 }
 
 /// Records from the chosen (or default) Windows input device via cpal (WASAPI).
@@ -168,7 +178,9 @@ impl MicRecorder {
         self.level.clone()
     }
 
-    fn end_session(&mut self) -> Option<(Vec<f32>, u16, u32)> {
+    /// Ends the recording. Returns what the mic delivered since the last `drain`, as it came,
+    /// and the converter to finish it with (a cancelled recording skips that work).
+    fn end_session(&mut self) -> Option<(Vec<f32>, Stream16k)> {
         let s = self.session.take()?;
         match s.first_audio.get() {
             Some(t) => log::info!("mic: first audio {} ms after start", t.duration_since(s.started).as_millis()),
@@ -178,7 +190,7 @@ impl MicRecorder {
         let _ = s.thread.join();
         self.level.reset();
         let samples = std::mem::take(&mut *s.buffer.lock().unwrap());
-        Some((samples, s.channels, s.sample_rate))
+        Some((samples, s.convert))
     }
 }
 
@@ -216,13 +228,27 @@ impl Recorder for MicRecorder {
 
         let (channels, sample_rate) = ready_rx.recv().context("mic thread died")??;
         log::info!("mic: opened in {} ms", started.elapsed().as_millis());
-        self.session = Some(Session { stop_tx, thread, buffer, started, first_audio, channels, sample_rate });
+        self.session = Some(Session { stop_tx, thread, buffer, started, first_audio, convert: Stream16k::new(channels, sample_rate) });
         Ok(())
     }
 
     fn stop(&mut self) -> anyhow::Result<Vec<f32>> {
-        let (samples, channels, rate) = self.end_session().ok_or_else(|| anyhow!("not recording"))?;
-        Ok(to_mono_16k(&samples, channels, rate))
+        let (samples, mut convert) = self.end_session().ok_or_else(|| anyhow!("not recording"))?;
+        let mut audio = convert.push(&samples);
+        audio.extend(convert.finish());
+        Ok(audio)
+    }
+
+    fn drain(&mut self) -> Vec<f32> {
+        let Some(s) = self.session.as_mut() else { return Vec::new() };
+        // Swap the buffer out so the audio callback is held up only for a moment: the new
+        // buffer is made before taking the lock the callback shares.
+        let empty = Vec::with_capacity(48_000 * 4);
+        let samples = match s.buffer.lock() {
+            Ok(mut b) => std::mem::replace(&mut *b, empty),
+            Err(_) => return Vec::new(),
+        };
+        s.convert.push(&samples)
     }
 
     fn cancel(&mut self) {

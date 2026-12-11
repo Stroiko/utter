@@ -1,6 +1,8 @@
 // Needs the speech model and the clips from scripts/make-fixtures.ps1; run with `cargo test -- --ignored`.
 use std::path::Path;
 use utter_lib::asr::{default_model_dir, Device, ParakeetTranscriber, Transcriber};
+use utter_lib::eval::word_edits;
+use utter_lib::pipeline::pieces::Pieces;
 
 fn read_wav_16k_mono(path: &str) -> Vec<f32> {
     let mut r = hound::WavReader::open(path).expect("fixture wav");
@@ -71,4 +73,29 @@ fn known_over_boost_similar_word_prefix_bends_a_spoken_word() {
     let samples = read_wav_16k_mono("tests/fixtures/sample-en.wav");
     let text = load().transcribe(&samples, &["Udemy".to_string()]).unwrap();
     assert!(text.starts_with("Udder"), "engine behaviour changed: {text}");
+}
+
+/// A long dictation is transcribed in pieces while it is being recorded (`pipeline::pieces`).
+/// With the real model that has to read like the whole recording transcribed in one pass:
+/// the same words, and no capitals or full stops where the pieces meet.
+#[test]
+#[ignore = "needs downloaded model; run with --ignored"]
+fn a_long_dictation_in_pieces_reads_like_one_pass() {
+    let samples = read_wav_16k_mono("tests/fixtures/long-en.wav");
+    let mut model = load();
+    let one_pass = model.transcribe(&samples, &[]).unwrap();
+
+    // As the app does it: a second of audio at a time, a piece whenever one is ready.
+    let mut pieces = Pieces::default();
+    for second in samples.chunks(16_000) {
+        pieces.push(second);
+        pieces.advance(&mut model, &[]).unwrap();
+    }
+    let done = pieces.finish(&mut model, &[]).unwrap();
+    assert!(done.pieces >= 5, "{} pieces for {} s", done.pieces, samples.len() / 16_000);
+
+    let words = |text: &str| text.split_whitespace().map(String::from).collect::<Vec<_>>();
+    let (whole, in_pieces) = (words(&one_pass), words(&done.text));
+    let differ = word_edits(&whole, &in_pieces);
+    assert!(differ <= 3, "{differ} of {} words differ (punctuation and capitals count):\n{one_pass}\n\n{}", whole.len(), done.text);
 }
