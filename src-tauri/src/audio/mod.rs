@@ -66,18 +66,30 @@ impl Recorder for FileRecorder {
 /// every press, so a change in Settings applies to the next dictation.
 pub type MicChoice = Box<dyn Fn() -> Option<String> + Send>;
 
-/// How loud the mic is right now, 0.0 (silence) to 1.0, for the on-screen indicator. Shared with
-/// the indicator ticker; only a number, never audio.
+/// How loud the mic has been since it was last read, 0.0 (silence) to 1.0, for the on-screen
+/// indicator. The audio callback notes each chunk (about every 10 ms) and the indicator ticker
+/// takes the loudest, so a short peak between two readings still shows. Only a number, never audio.
 #[derive(Clone, Default)]
 pub struct LevelMeter(Arc<AtomicU32>);
 
 impl LevelMeter {
-    pub fn get(&self) -> f32 {
-        f32::from_bits(self.0.load(Ordering::Relaxed))
+    /// The loudest level noted since the last `take`; reading it starts a new stretch at silence.
+    pub fn take(&self) -> f32 {
+        f32::from_bits(self.0.swap(0, Ordering::Relaxed))
     }
 
-    fn set(&self, v: f32) {
-        self.0.store(v.to_bits(), Ordering::Relaxed);
+    /// Notes one chunk's level. Anything not above 0 and at most 1 is dropped: silence changes
+    /// nothing, and a NaN from a faulty driver can't stick as the peak.
+    fn note(&self, v: f32) {
+        // For positive floats, a larger value has larger bits. (-0.0 must stay out: it equals
+        // zero but its bits are larger than any positive float's.)
+        if v > 0.0 && v <= 1.0 {
+            self.0.fetch_max(v.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    fn reset(&self) {
+        self.0.store(0, Ordering::Relaxed);
     }
 }
 
@@ -164,7 +176,7 @@ impl MicRecorder {
         }
         let _ = s.stop_tx.send(());
         let _ = s.thread.join();
-        self.level.set(0.0);
+        self.level.reset();
         let samples = std::mem::take(&mut *s.buffer.lock().unwrap());
         Some((samples, s.channels, s.sample_rate))
     }
@@ -181,7 +193,7 @@ impl Recorder for MicRecorder {
         let (ready_tx, ready_rx) = mpsc::channel::<anyhow::Result<(u16, u32)>>();
         let wanted = (self.choice)();
         let level = self.level.clone();
-        level.set(0.0);
+        level.reset();
 
         // cpal streams aren't Send on every backend, so the stream lives on its own thread.
         let buf = buffer.clone();
@@ -264,7 +276,7 @@ where
         config,
         move |data: &[T], _: &_| {
             sink.first.get_or_init(Instant::now);
-            sink.level.set(meter_level_of(data.iter().map(|s| s.to_sample::<f32>())));
+            sink.level.note(meter_level_of(data.iter().map(|s| s.to_sample::<f32>())));
             if let Ok(mut b) = sink.buffer.lock() {
                 b.extend(data.iter().map(|s| s.to_sample::<f32>()));
             }
@@ -313,10 +325,38 @@ mod tests {
     }
 
     #[test]
-    fn level_meter_shares_its_value() {
+    fn level_meter_keeps_the_peak_until_read() {
         let m = LevelMeter::default();
-        let other = m.clone();
-        m.set(0.42);
-        assert_eq!(other.get(), 0.42);
+        let reader = m.clone();
+        m.note(0.3);
+        m.note(0.7);
+        m.note(0.5);
+        assert_eq!(reader.take(), 0.7);
+        assert_eq!(reader.take(), 0.0, "reading clears it");
+        m.note(0.4);
+        m.reset();
+        assert_eq!(reader.take(), 0.0);
+    }
+
+    #[test]
+    fn level_meter_ignores_readings_that_are_not_numbers() {
+        let m = LevelMeter::default();
+        m.note(0.2);
+        m.note(f32::NAN);
+        m.note(f32::INFINITY);
+        m.note(-1.0);
+        assert_eq!(m.take(), 0.2);
+    }
+
+    #[test]
+    fn level_meter_is_not_fooled_by_negative_zero() {
+        // -0.0 counts as "in 0..=1" but its bits are larger than any positive float's.
+        let m = LevelMeter::default();
+        m.note(0.8);
+        m.note(-0.0);
+        m.note(0.9);
+        assert_eq!(m.take().to_bits(), 0.9f32.to_bits());
+        m.note(-0.0);
+        assert_eq!(m.take().to_bits(), 0.0f32.to_bits(), "silence stays plain zero");
     }
 }
