@@ -39,7 +39,8 @@ over other apps), auto-adjusting to the mic's volume (a quiet mic should look qu
  working                ·  ·  ▂  ▃  ▂  ·  ·  ·  ·     (a low wave travelling left to right)
 ```
 
-All below are my calls unless marked:
+Kevin approved this after trying a live mockup (new and today's pill side by side, simulated
+voice), ripple on. The rest below are my calls unless marked:
 
 - **Bars:** 9 honey bars (was 5), 3 px wide with rounded ends, tallest in the middle. In silence
   each bar rests as a small dot, so "listening, nothing heard" is its own clear state.
@@ -57,7 +58,8 @@ All below are my calls unless marked:
   it ends (the window hides after the fade, and a new dictation during the fade cancels the hide).
 - **Working:** the same bars settle to dots and a low wave travels across them, instead of swapping
   to three different dots.
-- **Reduced motion:** no ripple, wave or fade; bars still show the level, working shows still dots.
+- **Reduced motion:** no ripple, wave or fade; bars still show the level, working shows still dots
+  (dimmed, so it doesn't look like silent listening).
 
 ## The level feed
 
