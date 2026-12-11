@@ -78,11 +78,12 @@ impl LevelMeter {
         f32::from_bits(self.0.swap(0, Ordering::Relaxed))
     }
 
-    /// Notes one chunk's level. Anything outside 0..=1 (a NaN from a faulty driver, say) is
-    /// dropped, so it can't stick as the peak.
+    /// Notes one chunk's level. Anything not above 0 and at most 1 is dropped: silence changes
+    /// nothing, and a NaN from a faulty driver can't stick as the peak.
     fn note(&self, v: f32) {
-        if (0.0..=1.0).contains(&v) {
-            // For floats that aren't negative, a larger value has larger bits.
+        // For positive floats, a larger value has larger bits. (-0.0 must stay out: it equals
+        // zero but its bits are larger than any positive float's.)
+        if v > 0.0 && v <= 1.0 {
             self.0.fetch_max(v.to_bits(), Ordering::Relaxed);
         }
     }
@@ -345,5 +346,17 @@ mod tests {
         m.note(f32::INFINITY);
         m.note(-1.0);
         assert_eq!(m.take(), 0.2);
+    }
+
+    #[test]
+    fn level_meter_is_not_fooled_by_negative_zero() {
+        // -0.0 counts as "in 0..=1" but its bits are larger than any positive float's.
+        let m = LevelMeter::default();
+        m.note(0.8);
+        m.note(-0.0);
+        m.note(0.9);
+        assert_eq!(m.take().to_bits(), 0.9f32.to_bits());
+        m.note(-0.0);
+        assert_eq!(m.take().to_bits(), 0.0f32.to_bits(), "silence stays plain zero");
     }
 }

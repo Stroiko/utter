@@ -124,7 +124,9 @@ impl Indicator {
                     let _ = window.show();
                 }
             }
-            None if enabled => {
+            // Dictation over, or the pill switched off in Settings: the page fades out first, so
+            // the window never hides (and later shows again) with an old frame still on it.
+            _ => {
                 let _ = self.app.emit_to(WINDOW, "utter://indicator", "hidden");
                 let (epoch, turn, fading) = (self.epoch.clone(), self.turn.clone(), window.clone());
                 let hide_after_fade = move || {
@@ -137,11 +139,6 @@ impl Indicator {
                 if std::thread::Builder::new().name("utter-indicator-hide".into()).spawn(hide_after_fade).is_err() {
                     let _ = window.hide();
                 }
-            }
-            // Switched off in Settings: gone at once, and faded so it can't flash when it next shows.
-            _ => {
-                let _ = self.app.emit_to(WINDOW, "utter://indicator", "hidden");
-                let _ = window.hide();
             }
         }
     }

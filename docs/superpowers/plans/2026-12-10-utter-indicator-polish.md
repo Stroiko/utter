@@ -31,8 +31,9 @@ after a mockup; the ripple stays on).
    Test in Task 1 (`level_meter_ignores_readings_that_are_not_numbers`).
 3. **Pill reappearing:** no flash of the previous dictation's bars or the working wave. Checked by
    eye in Task 4 (the pill ends every dictation fully transparent, and listening resets the bars).
-4. **Pill switched off in Settings mid-dictation:** it hides at once and no level is sent.
-   Existing behaviour, kept in Task 2; checked by eye in Task 4.
+4. **Pill switched off in Settings mid-dictation:** it hides, and the level stops, at the next
+   dictation state change (not the instant the switch flips: Settings doesn't notify the pill).
+   Existing behaviour, kept; the review flagged it and it is left for a follow-up.
 5. **Reduced motion, and a screen at 150% scale:** bars still show the level without ripple, wave
    or fade; the shadow is not cut off at the sides or top. Checked by eye in Task 4.
 
