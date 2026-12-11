@@ -172,6 +172,7 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
         self.recorder.cancel();
         self.pieces = Pieces::default();
         self.dictionary = None;
+        self.ahead_failed = false;
     }
 
     pub fn set_vocabulary_source(&mut self, source: VocabularySource) {
@@ -849,6 +850,8 @@ mod tests {
     struct LiveRecorder {
         audio: Vec<f32>,
         given: usize,
+        /// The microphone fails when the recording is stopped.
+        fail_stop: bool,
     }
     impl Recorder for LiveRecorder {
         fn start(&mut self) -> anyhow::Result<()> {
@@ -861,6 +864,9 @@ mod tests {
             self.audio[from..self.given].to_vec()
         }
         fn stop(&mut self) -> anyhow::Result<Vec<f32>> {
+            if self.fail_stop {
+                anyhow::bail!("microphone unplugged");
+            }
             let from = std::mem::replace(&mut self.given, self.audio.len());
             Ok(self.audio[from..].to_vec())
         }
@@ -871,7 +877,7 @@ mod tests {
 
     fn live(audio: &[f32]) -> Dictation<LiveRecorder, ToneModel, FakePaster> {
         let paster = FakePaster(Default::default(), PasteOutcome::Pasted, Default::default());
-        Dictation::new(LiveRecorder { audio: audio.to_vec(), given: 0 }, ToneModel::default(), paster, MIN_PRESS)
+        Dictation::new(LiveRecorder { audio: audio.to_vec(), given: 0, fail_stop: false }, ToneModel::default(), paster, MIN_PRESS)
     }
 
     /// Holds the key for `seconds` of the recording (a tick each second), then releases it.
@@ -914,6 +920,8 @@ mod tests {
         }));
         hold_live(&mut d, 72).unwrap();
         assert_eq!(*reads.lock().unwrap(), 1);
+        let given = &d.transcriber.vocabularies;
+        assert!(given.len() >= 4 && given.iter().all(|v| v == &["Medusa".to_string()]), "every piece gets the dictionary: {given:?}");
     }
 
     #[test]
@@ -938,9 +946,61 @@ mod tests {
     fn a_piece_that_fails_while_recording_does_not_lose_the_dictation() {
         let audio = speech(120, 4);
         let mut d = live(&audio);
-        d.transcriber.fail_next = true;
+        d.transcriber.fail_after = Some(0);
         let r = hold_live(&mut d, 72).expect("a result");
         assert_eq!(r.text, one_pass(&audio));
+    }
+
+    #[test]
+    fn a_later_piece_failing_while_recording_keeps_the_dictation_and_the_next_one_works_as_usual() {
+        let audio = speech(120, 4);
+        let mut d = live(&audio);
+        d.transcriber.fail_after = Some(2);
+        let r = hold_live(&mut d, 72).expect("a result");
+        assert_eq!(r.text, one_pass(&audio), "the pieces before the failure are kept, the rest is done at release");
+
+        // The failure doesn't carry over: the next long dictation is transcribed while recording again.
+        d.transcriber.calls.clear();
+        d.on_ptt_down_at(tgt("notepad.exe"), Instant::now() - Duration::from_secs(1));
+        for _ in 0..72 {
+            d.on_tick();
+        }
+        assert!(d.transcriber.calls.len() >= 3, "{} pieces before release", d.transcriber.calls.len());
+        assert_eq!(d.on_ptt_up().expect("a result").text, one_pass(&audio));
+    }
+
+    /// A short dictation right after `d`'s long one ended badly: it must get only its own audio and words.
+    fn next_dictation_is_clean(d: &mut Dictation<LiveRecorder, ToneModel, FakePaster>) {
+        let short = speech(10, 0);
+        d.recorder.audio = short.clone();
+        d.recorder.fail_stop = false;
+        let r = hold_live(d, 2).expect("a result");
+        assert_eq!(r.text, one_pass(&short));
+        assert_eq!(r.samples, short);
+    }
+
+    #[test]
+    fn a_long_dictation_lost_when_the_microphone_fails_at_release_leaves_nothing_behind() {
+        let mut d = live(&speech(120, 4));
+        d.recorder.fail_stop = true;
+        assert!(hold_live(&mut d, 72).is_none());
+        assert!(matches!(d.state(), State::Idle));
+        next_dictation_is_clean(&mut d);
+    }
+
+    #[test]
+    fn a_long_dictation_cancelled_for_running_too_long_leaves_nothing_behind() {
+        let mut d = live(&speech(120, 4));
+        d.on_ptt_down_at(tgt("notepad.exe"), Instant::now() - Duration::from_secs(1));
+        for _ in 0..40 {
+            d.on_tick();
+        }
+        assert!(!d.transcriber.calls.is_empty(), "pieces were transcribed before the limit");
+        d.set_max_recording(Duration::from_millis(1));
+        d.on_tick();
+        assert!(matches!(d.state(), State::Idle));
+        d.set_max_recording(MAX_RECORDING);
+        next_dictation_is_clean(&mut d);
     }
 
     #[test]

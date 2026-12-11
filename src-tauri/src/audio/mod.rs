@@ -166,9 +166,10 @@ impl MicRecorder {
         self.level.clone()
     }
 
-    /// Ends the recording and returns the 16 kHz mono audio not yet handed over by `drain`.
-    fn end_session(&mut self) -> Option<Vec<f32>> {
-        let mut s = self.session.take()?;
+    /// Ends the recording. Returns what the mic delivered since the last `drain`, as it came,
+    /// and the converter to finish it with (a cancelled recording skips that work).
+    fn end_session(&mut self) -> Option<(Vec<f32>, Stream16k)> {
+        let s = self.session.take()?;
         match s.first_audio.get() {
             Some(t) => log::info!("mic: first audio {} ms after start", t.duration_since(s.started).as_millis()),
             None => log::info!("mic: no audio arrived"),
@@ -177,9 +178,7 @@ impl MicRecorder {
         let _ = s.thread.join();
         self.level.set(0.0);
         let samples = std::mem::take(&mut *s.buffer.lock().unwrap());
-        let mut audio = s.convert.push(&samples);
-        audio.extend(s.convert.finish());
-        Some(audio)
+        Some((samples, s.convert))
     }
 }
 
@@ -222,14 +221,19 @@ impl Recorder for MicRecorder {
     }
 
     fn stop(&mut self) -> anyhow::Result<Vec<f32>> {
-        self.end_session().ok_or_else(|| anyhow!("not recording"))
+        let (samples, mut convert) = self.end_session().ok_or_else(|| anyhow!("not recording"))?;
+        let mut audio = convert.push(&samples);
+        audio.extend(convert.finish());
+        Ok(audio)
     }
 
     fn drain(&mut self) -> Vec<f32> {
         let Some(s) = self.session.as_mut() else { return Vec::new() };
-        // Swap the buffer out so the audio callback is held up only for a moment.
+        // Swap the buffer out so the audio callback is held up only for a moment: the new
+        // buffer is made before taking the lock the callback shares.
+        let empty = Vec::with_capacity(48_000 * 4);
         let samples = match s.buffer.lock() {
-            Ok(mut b) => std::mem::replace(&mut *b, Vec::with_capacity(48_000 * 4)),
+            Ok(mut b) => std::mem::replace(&mut *b, empty),
             Err(_) => return Vec::new(),
         };
         s.convert.push(&samples)

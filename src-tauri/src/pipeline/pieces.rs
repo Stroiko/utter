@@ -124,9 +124,11 @@ impl Pieces {
         if waiting < PILE + CONTEXT {
             return None;
         }
-        // Not a piece shorter than the minimum, and leave the context after the cut.
+        // Not a piece shorter than the minimum, and leave the context after the cut. Only the
+        // audio the cut can be in is looked at: what comes later must not change what counts as
+        // quiet here.
         let to = (waiting - CONTEXT).min(MAX_PILE);
-        find_cut(&self.audio[self.done..], MIN_PIECE, to, waiting >= MAX_PILE + CONTEXT).map(|cut| self.done + cut)
+        find_cut(&self.audio[self.done..self.done + to], MIN_PIECE, waiting >= MAX_PILE + CONTEXT).map(|cut| self.done + cut)
     }
 }
 
@@ -135,26 +137,29 @@ fn levels(audio: &[f32]) -> Vec<f32> {
     audio.as_chunks::<FRAME>().0.iter().map(|f| (f.iter().map(|s| s * s).sum::<f32>() / FRAME as f32).sqrt()).collect()
 }
 
-/// A place to cut `audio` between samples `from` and `to`, in the middle of a pause: the latest
-/// pause in the first `PILE` of it, else the first one after that. That rule doesn't depend on
-/// how much more audio there is, so a recording is cut the same way whether it arrives a second
-/// at a time (the microphone) or all at once (a file).
+/// A place to cut `audio` at or after sample `from`, in the middle of a pause: the latest pause
+/// in the first `PILE` of it, else the first one after that.
+///
+/// A pause in the first `PILE` is judged against that much audio alone, so it is found the same
+/// way whether the recording arrives a second at a time (the microphone) or all at once (a file).
 ///
 /// With `force` there has to be a cut: failing a pause, a shorter gap between words will do, and
 /// failing that (speech over steady noise never gets quiet) the quietest moment.
-fn find_cut(audio: &[f32], from: usize, to: usize, force: bool) -> Option<usize> {
+fn find_cut(audio: &[f32], from: usize, force: bool) -> Option<usize> {
     let levels = levels(audio);
-    let (first, last) = (from.div_ceil(FRAME), (to / FRAME).min(levels.len()));
+    let (first, last) = (from.div_ceil(FRAME), levels.len());
     if first >= last {
         return None;
     }
-    let mut sorted = levels.clone();
-    sorted.sort_by(f32::total_cmp);
-    let (loud, noise) = (sorted[sorted.len() * 95 / 100], sorted[sorted.len() * 2 / 100]);
-    let quiet = (loud * QUIET_SHARE).max(noise * NOISE_MARGIN).min(loud * QUIET_LIMIT);
-
+    let early = &levels[..last.min(PILE / FRAME)];
+    if first < early.len()
+        && let Some(cut) = quiet_stretch(early, first, quiet_level(early), PAUSE_FRAMES)
+    {
+        return Some(cut * FRAME);
+    }
+    let quiet = quiet_level(&levels);
     let gaps: &[usize] = if force { &[PAUSE_FRAMES, GAP_FRAMES] } else { &[PAUSE_FRAMES] };
-    if let Some(cut) = gaps.iter().find_map(|frames| quiet_stretch(&levels[..last], first, quiet, *frames)) {
+    if let Some(cut) = gaps.iter().find_map(|frames| quiet_stretch(&levels, first, quiet, *frames)) {
         return Some(cut * FRAME);
     }
     if !force || last - first < GAP_FRAMES {
@@ -163,6 +168,14 @@ fn find_cut(audio: &[f32], from: usize, to: usize, force: bool) -> Option<usize>
     let energy = |start: usize| levels[start..start + GAP_FRAMES].iter().map(|l| l * l).sum::<f32>();
     let quietest = (first..=last - GAP_FRAMES).min_by(|a, b| energy(*a).total_cmp(&energy(*b)))?;
     Some((quietest + GAP_FRAMES / 2) * FRAME)
+}
+
+/// The loudness below which a frame of this audio counts as quiet.
+fn quiet_level(levels: &[f32]) -> f32 {
+    let mut sorted = levels.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let (loud, noise) = (sorted[sorted.len() * 95 / 100], sorted[sorted.len() * 2 / 100]);
+    (loud * QUIET_SHARE).max(noise * NOISE_MARGIN).min(loud * QUIET_LIMIT)
 }
 
 /// The middle (as a frame) of a stretch of at least `frames` quiet frames from `first` on: the
@@ -207,7 +220,10 @@ pub(crate) mod fake {
     pub struct ToneModel {
         /// Length of the audio in each call, and whether word times were asked for.
         pub calls: Vec<(usize, bool)>,
-        pub fail_next: bool,
+        /// The dictionary given in each call.
+        pub vocabularies: Vec<Vec<String>>,
+        /// Fail once, after letting this many calls for word times through.
+        pub fail_after: Option<usize>,
     }
 
     fn amplitude(word: usize) -> f32 {
@@ -241,16 +257,23 @@ pub(crate) mod fake {
     }
 
     impl Transcriber for ToneModel {
-        fn transcribe(&mut self, samples: &[f32], _: &[String]) -> anyhow::Result<String> {
+        fn transcribe(&mut self, samples: &[f32], vocabulary: &[String]) -> anyhow::Result<String> {
             self.calls.push((samples.len(), false));
+            self.vocabularies.push(vocabulary.to_vec());
             Ok(self.words(samples).into_iter().map(|w| w.text).collect::<Vec<_>>().join(" "))
         }
 
-        fn transcribe_words(&mut self, samples: &[f32], _: &[String]) -> anyhow::Result<Vec<Word>> {
-            if std::mem::take(&mut self.fail_next) {
-                anyhow::bail!("model failed");
+        fn transcribe_words(&mut self, samples: &[f32], vocabulary: &[String]) -> anyhow::Result<Vec<Word>> {
+            match self.fail_after {
+                Some(0) => {
+                    self.fail_after = None;
+                    anyhow::bail!("model failed");
+                }
+                Some(left) => self.fail_after = Some(left - 1),
+                None => {}
             }
             self.calls.push((samples.len(), true));
+            self.vocabularies.push(vocabulary.to_vec());
             Ok(self.words(samples))
         }
     }
@@ -450,10 +473,52 @@ mod tests {
     #[test]
     fn a_failed_piece_is_tried_again() {
         let audio = speech(60, 4);
-        let mut model = ToneModel { fail_next: true, ..Default::default() };
+        let mut model = ToneModel { fail_after: Some(0), ..Default::default() };
         let mut pieces = Pieces::default();
         pieces.push(&audio);
         assert!(pieces.advance(&mut model, &[]).is_err());
         assert_eq!(pieces.finish(&mut model, &[]).unwrap().text, one_pass(&audio));
+    }
+
+    #[test]
+    fn a_later_piece_that_fails_keeps_the_words_before_it() {
+        let audio = speech(120, 4);
+        let mut model = ToneModel { fail_after: Some(2), ..Default::default() };
+        let mut pieces = Pieces::default();
+        pieces.push(&audio);
+        assert!(pieces.advance(&mut model, &[]).unwrap());
+        assert!(pieces.advance(&mut model, &[]).unwrap());
+        assert!(pieces.advance(&mut model, &[]).is_err());
+        assert_eq!(pieces.finish(&mut model, &[]).unwrap().text, one_pass(&audio), "no word lost or said twice");
+    }
+
+    /// Quiet talking for 24 s, then much louder (the speaker leans in to the microphone).
+    fn soft_then_loud() -> Vec<f32> {
+        let mut audio: Vec<f32> = speech(40, 4).iter().map(|s| s * 0.15).collect();
+        audio.extend(speech(160, 4).iter().map(|s| s * 2.0));
+        audio
+    }
+
+    #[test]
+    fn loud_speech_later_does_not_make_quiet_speech_look_like_a_pause() {
+        // All of it is there at once. Judged against the loud part, the whole soft part would
+        // count as quiet and be cut mid-word.
+        let audio = soft_then_loud();
+        let mut pieces = Pieces::default();
+        pieces.push(&audio);
+        let cut = pieces.next_cut().expect("a cut");
+        let around = &audio[cut - PAUSE / 2 + GAP..cut + PAUSE / 2 - GAP];
+        assert!(around.iter().all(|s| *s == 0.0), "the cut at {cut} is in the middle of a pause");
+    }
+
+    #[test]
+    fn speech_that_changes_loudness_is_cut_the_same_live_or_all_at_once() {
+        let audio = soft_then_loud();
+        let (mut live, mut at_once) = (ToneModel::default(), ToneModel::default());
+        dictate(&audio, &mut live);
+        let mut pieces = Pieces::default();
+        pieces.push(&audio);
+        pieces.finish(&mut at_once, &[]).unwrap();
+        assert_eq!(live.calls, at_once.calls);
     }
 }

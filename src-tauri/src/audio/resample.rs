@@ -180,6 +180,17 @@ mod tests {
     }
 
     #[test]
+    fn no_audio_or_half_a_frame_gives_nothing() {
+        assert!(to_mono_16k(&[], 2, 48_000).is_empty());
+        assert!(to_mono_16k(&[], 1, 16_000).is_empty());
+        // One sample of a stereo frame: not a whole frame, so there is nothing to convert.
+        assert!(to_mono_16k(&[0.5], 2, 48_000).is_empty());
+        let mut convert = Stream16k::new(2, 48_000);
+        assert!(convert.push(&[]).is_empty());
+        assert!(convert.finish().is_empty());
+    }
+
+    #[test]
     fn at_16k_audio_comes_straight_back_from_each_push() {
         let mut convert = Stream16k::new(1, 16_000);
         assert_eq!(convert.push(&[0.1, 0.2]), vec![0.1, 0.2]);
