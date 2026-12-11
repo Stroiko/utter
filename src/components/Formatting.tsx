@@ -53,6 +53,17 @@ export function Formatting() {
         </button>
       </div>
 
+      {/* Switched on but the model can't run yet: say so, so the switch isn't mistaken for "working". */}
+      {status.enabled && (m.kind === "missing" || m.kind === "downloading" || (m.kind === "error" && !m.model_present)) && (
+        <p className="formatting-pending" role="status">
+          <strong>Not active yet.</strong>{" "}
+          {m.kind === "downloading"
+            ? "Smart formatting starts as soon as its model finishes downloading."
+            : m.kind === "error"
+              ? "Its model didn't download. Retry below; smart formatting starts once it's downloaded."
+              : `Smart formatting needs its model (${mb(status.size_bytes)}) before it can run.`}
+        </p>
+      )}
       <div className="formatting-model" aria-live="polite">
         {m.kind === "missing" &&
           (status.published ? (
