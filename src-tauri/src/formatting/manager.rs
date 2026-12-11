@@ -95,25 +95,35 @@ impl FormattingManager {
         matches!(*lock(&self.state), ModelState::Downloading { .. })
     }
 
-    /// At app start: bring the server up if the user left smart formatting on.
+    /// At app start: bring the server up if the user left smart formatting on, or finish getting
+    /// the model if it was switched on before the download completed.
     pub fn resume(self: &Arc<Self>) {
-        if self.store.smart_formatting().unwrap_or(false) && model::is_ready() {
-            self.start_server();
+        if self.store.smart_formatting().unwrap_or(false) {
+            self.start_or_fetch();
         }
     }
 
-    /// On: start the model if it's downloaded (also how Retry restarts it). Off: stop it.
+    /// On: start the model, downloading it first if it isn't here yet (the server starts when the
+    /// download finishes). Also how Retry restarts it. Off: stop it (a download keeps going).
     pub fn set_enabled(self: &Arc<Self>, on: bool) -> anyhow::Result<()> {
         self.store.set_smart_formatting(on)?;
         log::info!("formatting: {}", if on { "on" } else { "off" });
-        if on && model::is_ready() {
-            self.start_server();
-        } else if !on {
+        if on {
+            self.start_or_fetch();
+        } else {
             self.stop_server();
+        }
+        Ok(())
+    }
+
+    fn start_or_fetch(self: &Arc<Self>) {
+        if model::is_ready() {
+            self.start_server();
+        } else if model::RELEASE_URL.is_some() && std::env::var_os("UTTER_CLEANUP_MODEL").is_none_or(|p| p.is_empty()) {
+            self.start_download();
         } else {
             (self.notify)(self.status());
         }
-        Ok(())
     }
 
     fn start_server(self: &Arc<Self>) {

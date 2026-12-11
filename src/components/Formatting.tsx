@@ -39,7 +39,7 @@ export function Formatting() {
           </label>
           <p className="setting-help">
             Adds quotes, numbered lists and self-corrections, e.g. It contains "is" and "is not". Runs on this PC;
-            uses about 600 MB of memory while on.
+            uses about 600 MB of memory while on. Turning it on downloads its model once ({mb(status.size_bytes)}).
           </p>
         </div>
         <button
