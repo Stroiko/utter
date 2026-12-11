@@ -121,6 +121,8 @@ pub struct Settings {
     pub mic_device_name: Option<String>,
     pub show_indicator: bool,
     pub remove_fillers: bool,
+    /// Closing the window keeps Utter running in the tray (off: it quits).
+    pub close_to_tray: bool,
 }
 
 #[tauri::command]
@@ -132,6 +134,7 @@ pub fn settings_get(db: Db) -> Result<Settings, String> {
         mic_device_name: db.mic_device_name().map_err(err)?,
         show_indicator: db.show_indicator().map_err(err)?,
         remove_fillers: db.remove_fillers().map_err(err)?,
+        close_to_tray: db.close_to_tray().map_err(err)?,
     })
 }
 
@@ -156,6 +159,14 @@ pub fn settings_set_show_indicator(db: Db, on: bool) -> Result<Settings, String>
 pub fn settings_set_remove_fillers(db: Db, on: bool) -> Result<Settings, String> {
     db.set_remove_fillers(on).map_err(err)?;
     log::info!("settings: remove filler words {}", if on { "on" } else { "off" });
+    settings_get(db)
+}
+
+/// Applies from the next time the window is closed.
+#[tauri::command]
+pub fn settings_set_close_to_tray(db: Db, on: bool) -> Result<Settings, String> {
+    db.set_close_to_tray(on).map_err(err)?;
+    log::info!("settings: closing the window {}", if on { "keeps Utter in the tray" } else { "quits Utter" });
     settings_get(db)
 }
 
@@ -554,10 +565,27 @@ pub fn autostart_set(on: bool) -> Result<bool, String> {
     crate::autostart::set(&crate::autostart::RunKey, on).map_err(err)
 }
 
-/// Did Windows start Utter at sign-in? The window then opens minimized.
+/// Should the page leave a hidden main window hidden? Yes when Windows started Utter at sign-in,
+/// or the user has closed the window to the tray: it stays there until opened from the tray.
 #[tauri::command]
-pub fn launched_at_login(login: State<crate::autostart::LoginLaunch>) -> bool {
-    login.0
+pub fn stays_in_tray(app: AppHandle) -> bool {
+    crate::tray::stays_in_tray(&app)
+}
+
+// ---- The one-time "Utter is still running" notice ----
+
+/// The notice's page has its colours and text: show it.
+#[tauri::command]
+pub fn tray_notice_ready(app: AppHandle) {
+    if let Err(e) = crate::tray::show_notice(&app) {
+        log::warn!("tray: could not show the notice: {e:#}");
+    }
+}
+
+/// "Got it".
+#[tauri::command]
+pub fn tray_notice_close(app: AppHandle) {
+    crate::tray::close_notice(&app);
 }
 
 // ---- Check for updates (only when the user clicks) ----
