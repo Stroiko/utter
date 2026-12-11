@@ -8,6 +8,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "test:meter": "node --test scripts/test/*.test.mjs",
     "e2e:snippets": "node scripts/e2e/snippets.mjs",
     "e2e:snippets:ui": "node scripts/e2e/snippets.mjs --ui-only",
     "e2e:shortcuts": "node scripts/e2e/shortcuts.mjs"
