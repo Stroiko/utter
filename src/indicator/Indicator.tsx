@@ -1,27 +1,34 @@
 import { useEffect, useRef, useState } from "react";
 import { onIndicatorMode, onMicLevel, type IndicatorMode } from "../lib/api";
+import { BARS, DOT_PX, Trail, ease, fill, heights } from "./meter";
 
-/** How much each bar follows the level: the middle bars move most, like a voice meter. */
-const BAR_WEIGHTS = [0.45, 0.75, 1, 0.75, 0.45];
+const BAR_INDEXES = Array.from({ length: BARS }, (_, i) => i);
 
-/** The small "listening" pill. Bars follow the mic while recording; dots pulse while working. */
+/**
+ * The small "listening" pill. Its bars follow the mic while recording (loudness ripples out from
+ * the middle bar); a low wave crosses them while working. It fades in and out with the mode.
+ */
 export function Indicator() {
-  const [mode, setMode] = useState<IndicatorMode>("listening");
-  const [level, setLevel] = useState(0);
-  const smooth = useRef(0);
+  const [mode, setMode] = useState<IndicatorMode>("hidden");
+  const bars = useRef<(HTMLElement | null)[]>([]);
+  // Changes every frame, so it lives outside React state. `goal` is where the mic says the bars
+  // should be; `value` is where the middle bar is; `trail` is where it has just been.
+  const meter = useRef({ goal: 0, value: 0, trail: new Trail() });
 
   useEffect(() => {
-    const offMode = onIndicatorMode((m) => {
-      setMode(m);
-      if (m === "listening") {
-        smooth.current = 0;
-        setLevel(0);
+    const m = meter.current;
+    const offMode = onIndicatorMode((next) => {
+      if (next === "listening") {
+        // A new dictation starts from silence, never from the last one's bars.
+        m.goal = 0;
+        m.value = 0;
+        m.trail.clear();
+        for (const bar of bars.current) if (bar) bar.style.height = `${DOT_PX}px`;
       }
+      setMode(next);
     });
-    const offLevel = onMicLevel((v) => {
-      // Rise fast, fall slowly, so the bars read as a voice and not as flicker.
-      smooth.current = v > smooth.current ? v : smooth.current * 0.8 + v * 0.2;
-      setLevel(smooth.current);
+    const offLevel = onMicLevel((level) => {
+      m.goal = fill(level);
     });
     return () => {
       offMode.then((f) => f());
@@ -29,16 +36,43 @@ export function Indicator() {
     };
   }, []);
 
-  // Quiet room noise sits near 0.2; speech around 0.5–0.8. Stretch that range.
-  const voice = Math.min(1, Math.max(0, (level - 0.2) / 0.6));
+  useEffect(() => {
+    if (mode === "hidden") return; // the bars hold still while the pill fades out
+    const m = meter.current;
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const started = performance.now();
+    let last = started;
+    let frame = requestAnimationFrame(function draw(now: number) {
+      // A long gap (the window was hidden) must not make the bars jump.
+      const dt = Math.min(64, Math.max(0, now - last));
+      last = now;
+      m.value = ease(m.value, mode === "listening" ? m.goal : 0, dt);
+      m.trail.push(now, m.value);
+      const waveMs = mode === "working" && !calm ? now - started : null;
+      heights(m.trail, now, !calm, waveMs).forEach((h, i) => {
+        const bar = bars.current[i];
+        if (bar) bar.style.height = `${h.toFixed(2)}px`;
+      });
+      frame = requestAnimationFrame(draw);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [mode]);
 
   return (
-    <div className={`indicator indicator-${mode}`} aria-label={mode === "listening" ? "Listening" : "Working"}>
-      {mode === "listening"
-        ? BAR_WEIGHTS.map((w, i) => (
-            <i key={i} className="indicator-bar" style={{ transform: `scaleY(${0.18 + 0.82 * voice * w})` }} />
-          ))
-        : [0, 1, 2].map((i) => <i key={i} className="indicator-dot" style={{ animationDelay: `${i * 0.15}s` }} />)}
+    <div
+      className={`indicator indicator-${mode}`}
+      aria-label={mode === "working" ? "Working" : "Listening"}
+      aria-hidden={mode === "hidden"}
+    >
+      {BAR_INDEXES.map((i) => (
+        <i
+          key={i}
+          className="indicator-bar"
+          ref={(el) => {
+            bars.current[i] = el;
+          }}
+        />
+      ))}
     </div>
   );
 }

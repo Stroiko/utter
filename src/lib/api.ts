@@ -198,14 +198,14 @@ export function onDictionaryChanged(handler: () => void): Promise<UnlistenFn> {
   return listen("utter://dictionary-changed", () => handler());
 }
 
-/** What the "listening" pill shows. */
-export type IndicatorMode = "listening" | "working";
+/** What the "listening" pill shows; "hidden" fades it out before its window hides. */
+export type IndicatorMode = "listening" | "working" | "hidden";
 
 export function onIndicatorMode(handler: (mode: IndicatorMode) => void): Promise<UnlistenFn> {
   return listen<IndicatorMode>("utter://indicator", (e) => handler(e.payload));
 }
 
-/** Mic loudness 0..1, about 20 times a second while recording. */
+/** Mic loudness 0..1 (the loudest since the last one), about 33 times a second while recording. */
 export function onMicLevel(handler: (level: number) => void): Promise<UnlistenFn> {
   return listen<number>("utter://level", (e) => handler(e.payload));
 }

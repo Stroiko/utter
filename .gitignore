@@ -11,6 +11,7 @@ src-tauri/target-*/
 src-tauri/gen/
 *.wav
 # Speech test clips are generated locally: scripts/make-fixtures.ps1
+src-tauri/tests/fixtures/*.txt
 # Logs
 logs
 *.log

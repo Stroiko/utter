@@ -6,7 +6,7 @@
 mod resample;
 pub mod wav;
 
-pub use resample::to_mono_16k;
+pub use resample::{to_mono_16k, Stream16k};
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -22,8 +22,15 @@ use cpal::{FromSample, SampleFormat, SizedSample};
 /// Records audio between `start` and `stop`, returning 16 kHz mono f32.
 pub trait Recorder: Send {
     fn start(&mut self) -> anyhow::Result<()>;
+    /// Ends the recording and returns its audio: all of it, or what `drain` hasn't handed over yet.
     fn stop(&mut self) -> anyhow::Result<Vec<f32>>;
     fn cancel(&mut self);
+    /// Hands over the audio recorded since `start` or the last `drain`, while still recording, so
+    /// a long dictation can be transcribed as it goes. A recorder that only has its audio at the
+    /// end returns nothing here and everything from `stop`.
+    fn drain(&mut self) -> Vec<f32> {
+        Vec::new()
+    }
 }
 
 impl Recorder for Box<dyn Recorder> {
@@ -35,6 +42,9 @@ impl Recorder for Box<dyn Recorder> {
     }
     fn cancel(&mut self) {
         (**self).cancel()
+    }
+    fn drain(&mut self) -> Vec<f32> {
+        (**self).drain()
     }
 }
 
@@ -66,18 +76,30 @@ impl Recorder for FileRecorder {
 /// every press, so a change in Settings applies to the next dictation.
 pub type MicChoice = Box<dyn Fn() -> Option<String> + Send>;
 
-/// How loud the mic is right now, 0.0 (silence) to 1.0, for the on-screen indicator. Shared with
-/// the indicator ticker; only a number, never audio.
+/// How loud the mic has been since it was last read, 0.0 (silence) to 1.0, for the on-screen
+/// indicator. The audio callback notes each chunk (about every 10 ms) and the indicator ticker
+/// takes the loudest, so a short peak between two readings still shows. Only a number, never audio.
 #[derive(Clone, Default)]
 pub struct LevelMeter(Arc<AtomicU32>);
 
 impl LevelMeter {
-    pub fn get(&self) -> f32 {
-        f32::from_bits(self.0.load(Ordering::Relaxed))
+    /// The loudest level noted since the last `take`; reading it starts a new stretch at silence.
+    pub fn take(&self) -> f32 {
+        f32::from_bits(self.0.swap(0, Ordering::Relaxed))
     }
 
-    fn set(&self, v: f32) {
-        self.0.store(v.to_bits(), Ordering::Relaxed);
+    /// Notes one chunk's level. Anything not above 0 and at most 1 is dropped: silence changes
+    /// nothing, and a NaN from a faulty driver can't stick as the peak.
+    fn note(&self, v: f32) {
+        // For positive floats, a larger value has larger bits. (-0.0 must stay out: it equals
+        // zero but its bits are larger than any positive float's.)
+        if v > 0.0 && v <= 1.0 {
+            self.0.fetch_max(v.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    fn reset(&self) {
+        self.0.store(0, Ordering::Relaxed);
     }
 }
 
@@ -130,8 +152,8 @@ struct Session {
     /// When `start` was called, and when the first audio arrived (timing log only).
     started: Instant,
     first_audio: Arc<OnceLock<Instant>>,
-    channels: u16,
-    sample_rate: u32,
+    /// Turns what the mic delivers into 16 kHz mono, a stretch at a time.
+    convert: Stream16k,
 }
 
 /// Records from the chosen (or default) Windows input device via cpal (WASAPI).
@@ -156,7 +178,9 @@ impl MicRecorder {
         self.level.clone()
     }
 
-    fn end_session(&mut self) -> Option<(Vec<f32>, u16, u32)> {
+    /// Ends the recording. Returns what the mic delivered since the last `drain`, as it came,
+    /// and the converter to finish it with (a cancelled recording skips that work).
+    fn end_session(&mut self) -> Option<(Vec<f32>, Stream16k)> {
         let s = self.session.take()?;
         match s.first_audio.get() {
             Some(t) => log::info!("mic: first audio {} ms after start", t.duration_since(s.started).as_millis()),
@@ -164,9 +188,9 @@ impl MicRecorder {
         }
         let _ = s.stop_tx.send(());
         let _ = s.thread.join();
-        self.level.set(0.0);
+        self.level.reset();
         let samples = std::mem::take(&mut *s.buffer.lock().unwrap());
-        Some((samples, s.channels, s.sample_rate))
+        Some((samples, s.convert))
     }
 }
 
@@ -181,7 +205,7 @@ impl Recorder for MicRecorder {
         let (ready_tx, ready_rx) = mpsc::channel::<anyhow::Result<(u16, u32)>>();
         let wanted = (self.choice)();
         let level = self.level.clone();
-        level.set(0.0);
+        level.reset();
 
         // cpal streams aren't Send on every backend, so the stream lives on its own thread.
         let buf = buffer.clone();
@@ -204,13 +228,27 @@ impl Recorder for MicRecorder {
 
         let (channels, sample_rate) = ready_rx.recv().context("mic thread died")??;
         log::info!("mic: opened in {} ms", started.elapsed().as_millis());
-        self.session = Some(Session { stop_tx, thread, buffer, started, first_audio, channels, sample_rate });
+        self.session = Some(Session { stop_tx, thread, buffer, started, first_audio, convert: Stream16k::new(channels, sample_rate) });
         Ok(())
     }
 
     fn stop(&mut self) -> anyhow::Result<Vec<f32>> {
-        let (samples, channels, rate) = self.end_session().ok_or_else(|| anyhow!("not recording"))?;
-        Ok(to_mono_16k(&samples, channels, rate))
+        let (samples, mut convert) = self.end_session().ok_or_else(|| anyhow!("not recording"))?;
+        let mut audio = convert.push(&samples);
+        audio.extend(convert.finish());
+        Ok(audio)
+    }
+
+    fn drain(&mut self) -> Vec<f32> {
+        let Some(s) = self.session.as_mut() else { return Vec::new() };
+        // Swap the buffer out so the audio callback is held up only for a moment: the new
+        // buffer is made before taking the lock the callback shares.
+        let empty = Vec::with_capacity(48_000 * 4);
+        let samples = match s.buffer.lock() {
+            Ok(mut b) => std::mem::replace(&mut *b, empty),
+            Err(_) => return Vec::new(),
+        };
+        s.convert.push(&samples)
     }
 
     fn cancel(&mut self) {
@@ -264,7 +302,7 @@ where
         config,
         move |data: &[T], _: &_| {
             sink.first.get_or_init(Instant::now);
-            sink.level.set(meter_level_of(data.iter().map(|s| s.to_sample::<f32>())));
+            sink.level.note(meter_level_of(data.iter().map(|s| s.to_sample::<f32>())));
             if let Ok(mut b) = sink.buffer.lock() {
                 b.extend(data.iter().map(|s| s.to_sample::<f32>()));
             }
@@ -313,10 +351,38 @@ mod tests {
     }
 
     #[test]
-    fn level_meter_shares_its_value() {
+    fn level_meter_keeps_the_peak_until_read() {
         let m = LevelMeter::default();
-        let other = m.clone();
-        m.set(0.42);
-        assert_eq!(other.get(), 0.42);
+        let reader = m.clone();
+        m.note(0.3);
+        m.note(0.7);
+        m.note(0.5);
+        assert_eq!(reader.take(), 0.7);
+        assert_eq!(reader.take(), 0.0, "reading clears it");
+        m.note(0.4);
+        m.reset();
+        assert_eq!(reader.take(), 0.0);
+    }
+
+    #[test]
+    fn level_meter_ignores_readings_that_are_not_numbers() {
+        let m = LevelMeter::default();
+        m.note(0.2);
+        m.note(f32::NAN);
+        m.note(f32::INFINITY);
+        m.note(-1.0);
+        assert_eq!(m.take(), 0.2);
+    }
+
+    #[test]
+    fn level_meter_is_not_fooled_by_negative_zero() {
+        // -0.0 counts as "in 0..=1" but its bits are larger than any positive float's.
+        let m = LevelMeter::default();
+        m.note(0.8);
+        m.note(-0.0);
+        m.note(0.9);
+        assert_eq!(m.take().to_bits(), 0.9f32.to_bits());
+        m.note(-0.0);
+        assert_eq!(m.take().to_bits(), 0.0f32.to_bits(), "silence stays plain zero");
     }
 }

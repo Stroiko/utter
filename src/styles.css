@@ -1226,52 +1226,59 @@ body.indicator-body #root {
   background: transparent;
 }
 
+/* Room around the pill for its shadow. Must match the margins in src-tauri/src/indicator.rs. */
+body.indicator-body #root {
+  box-sizing: border-box;
+  padding: 12px 20px 14px;
+}
+
 .indicator {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
   height: 100%;
+  box-sizing: border-box;
   border-radius: 999px;
   /* Fixed dark look whatever the theme: it floats over other apps. */
-  background: rgba(25, 23, 35, 0.92);
-  border: 1px solid #322e42;
+  background: rgba(21, 19, 27, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow:
+    0 4px 12px rgba(0, 0, 0, 0.3),
+    0 1px 3px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  /* Hidden until a mode shows it; fades and lifts in, fades out. */
+  opacity: 0;
+  transform: translateY(6px) scale(0.96);
+  transition:
+    opacity 160ms ease-out,
+    transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+.indicator-listening,
+.indicator-working {
+  opacity: 1;
+  transform: none;
+}
+
+/* Heights are set every frame by Indicator.tsx; at rest a bar is a dot. */
 .indicator-bar {
-  width: 4px;
-  height: 18px;
-  border-radius: 2px;
-  background: #f0b44c;
-  transform-origin: center;
-  transition: transform 60ms linear;
-}
-
-.indicator-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #f0b44c;
-  animation: indicator-pulse 0.9s ease-in-out infinite;
-}
-
-@keyframes indicator-pulse {
-  0%,
-  100% {
-    opacity: 0.25;
-  }
-  50% {
-    opacity: 1;
-  }
+  display: block;
+  flex: none;
+  width: 3px;
+  height: 3px;
+  border-radius: 1.5px;
+  background: linear-gradient(#f7c66b, #eaa838);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .indicator-dot {
-    animation: none;
-    opacity: 0.8;
-  }
-  .indicator-bar {
+  .indicator {
+    transform: none;
     transition: none;
+  }
+  /* No wave to show "working", so the still dots dim instead. */
+  .indicator-working .indicator-bar {
+    opacity: 0.55;
   }
 }
 
