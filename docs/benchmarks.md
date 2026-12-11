@@ -92,6 +92,54 @@ Second real test (2026-12-08, transcribe.cpp Q5_K_M, **empty dictionary**): Kevi
 came out "Medusa". So the miss is not reliable on this engine. The M2a before/after demo needs a word
 that this engine gets wrong repeatedly with an empty dictionary (check 3 tries before filming).
 
+## Long dictations (2026-12-10)
+
+`cargo run --example bench_long -- tests/fixtures/long-en.wav`: a 117.7 s clip (Windows TTS voice, clean
+audio, 334 words; `scripts/make-fixtures.ps1`). Dev profile (dependencies at opt-level 3), AVX2 build,
+CPU, median of 3. The PC was not idle (35–55% CPU from other work), so absolute times are on the high
+side; both columns were measured in the same run.
+
+**Before: the whole recording in one pass at key release.** The wait grows with the length (about
+26x real time throughout):
+
+| Audio | Wait after release |
+|---|---|
+| 5 s | 192 ms |
+| 10 s | 356 ms |
+| 30 s | 1,118 ms |
+| 60 s | 2,510 ms |
+| 90 s | 3,426 ms |
+| 117.7 s | 4,537 ms |
+
+**Now: in pieces while the key is held** (`pipeline::pieces`). Once 18 s is waiting, the part up to a
+pause is transcribed in the background, with 3 s of audio on each side for context:
+
+| | |
+|---|---|
+| Pieces done before release | 8 (647–798 ms each, while still recording) |
+| Wait after release | **398 ms** |
+| Worst case (key released just as a piece starts) | 1,195 ms |
+| Words that differ from one pass, punctuation and capitals included | **0 of 334** |
+
+Dictations under 18 s are transcribed in one pass at release, as before.
+
+Accuracy on harder clips (`bench_long --quick`, each scored against the words that were spoken;
+"wrong" = wrong words, "strict" = also counting punctuation and capitals). The harder clips are not
+fixtures: an 82.9 s TTS clip with 700 ms pauses in the middle of sentences, and white noise mixed in.
+
+| Clip | One pass (wrong / strict) | In pieces (wrong / strict) |
+|---|---|---|
+| long-en, clean | 4 / 4 | 4 / 4 |
+| long-en, noise 15 dB below speech | 5 / 5 | 4 / 4 |
+| mid-sentence pauses, clean | 2 / 12 | 1 / 6 |
+| mid-sentence pauses, noise 15 dB below | 5 / 13 | 1 / 6 |
+| mid-sentence pauses, noise 10 dB below | 5 / 14 | 1 / 9 |
+
+Cutting without context is what goes wrong: each piece then reads as its own sentence ("…a fix for
+that. But I want…" instead of "…for that, but I want…"; 7 of 334 words differed on long-en).
+
+Not measured yet: a real voice on a real microphone, and a slower PC.
+
 ## Correction watcher coverage (M2c Task 1, 2026-12-08)
 
 `examples/uia_probe.rs`: reads the focused field through UI Automation and prints only its type and

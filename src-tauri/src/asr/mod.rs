@@ -39,6 +39,19 @@ pub fn cpu_supported() -> Result<(), String> {
 /// favours these words when it is unsure (word boosting), without changing the model.
 pub trait Transcriber: Send {
     fn transcribe(&mut self, samples_16k_mono: &[f32], vocabulary: &[String]) -> anyhow::Result<String>;
+
+    /// The same transcript as separate words, each with when it was said. Long dictations are
+    /// transcribed in overlapping pieces, and the times say which piece a word belongs to.
+    fn transcribe_words(&mut self, samples_16k_mono: &[f32], vocabulary: &[String]) -> anyhow::Result<Vec<Word>>;
+}
+
+/// One word of a transcript (with its punctuation) and when it was said, counted from the start
+/// of the audio.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Word {
+    pub text: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
 }
 
 /// Where inference runs. CPU works on every PC, so it is the only option today.

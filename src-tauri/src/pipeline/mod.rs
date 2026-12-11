@@ -1,11 +1,17 @@
 //! The dictation state machine: key down → record → key up → transcribe → paste.
 //! Pure logic over the `Recorder`, `Transcriber` and `Paster` traits, so it's tested with fakes.
+//!
+//! A long dictation is transcribed piece by piece while the key is still held (see `pieces`), so
+//! the wait after release stays short however long the user talked.
+
+pub mod pieces;
 
 use std::time::{Duration, Instant};
 
 use crate::asr::Transcriber;
 use crate::audio::Recorder;
 use crate::paste::{PasteOutcome, Paster, Payload, Target};
+use crate::pipeline::pieces::Pieces;
 use crate::snippets::expand::expand;
 use crate::snippets::Snippet;
 
@@ -41,7 +47,7 @@ pub struct DictationResult {
     pub spoken: Option<String>,
     /// Length of the recorded audio.
     pub audio_ms: u64,
-    /// Time spent in speech recognition.
+    /// Time spent in speech recognition (for a long dictation, most of it while still recording).
     pub asr_ms: u64,
     /// Key release → paste sent.
     pub total_ms: u64,
@@ -85,7 +91,8 @@ pub enum FormatOutcome {
 }
 
 pub type StateListener = Box<dyn FnMut(&'static str) + Send>;
-/// Returns the user's current dictionary. Called once per dictation, at key release.
+/// Returns the user's current dictionary. Called once per dictation: at key release, or earlier
+/// for a long dictation (when its first piece is transcribed).
 pub type VocabularySource = Box<dyn FnMut() -> Vec<String> + Send>;
 /// Returns the user's snippets. Called once per dictation, at key release.
 pub type SnippetSource = Box<dyn FnMut() -> Vec<Snippet> + Send>;
@@ -108,26 +115,63 @@ pub struct Dictation<R: Recorder, T: Transcriber, P: Paster> {
     formatter: Option<Box<dyn Formatter>>,
     styler: Option<Styler>,
     cleaner: Option<Cleaner>,
+    /// The dictation being recorded: its audio so far and the part already transcribed.
+    pieces: Pieces,
+    /// The dictionary for the dictation being recorded, once it has been read.
+    dictionary: Option<Vec<String>>,
+    /// A piece failed while recording; the rest waits for key release.
+    ahead_failed: bool,
 }
 
 impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
     pub fn new(recorder: R, transcriber: T, paster: P, min_press: Duration) -> Self {
-        Self { recorder, transcriber, paster, min_press, max_recording: MAX_RECORDING, state: State::Idle, listener: None, vocabulary: None, snippets: None, formatter: None, styler: None, cleaner: None }
+        Self { recorder, transcriber, paster, min_press, max_recording: MAX_RECORDING, state: State::Idle, listener: None, vocabulary: None, snippets: None, formatter: None, styler: None, cleaner: None, pieces: Pieces::default(), dictionary: None, ahead_failed: false }
     }
 
     pub fn set_max_recording(&mut self, max: Duration) {
         self.max_recording = max;
     }
 
-    /// Call periodically (about once a second). Cancels a recording that has run past the maximum.
+    /// Call periodically (about once a second). Cancels a recording that has run past the maximum,
+    /// and transcribes the next piece of a long dictation while the key is still held.
     pub fn on_tick(&mut self) {
-        if let State::Recording { started, .. } = &self.state {
-            if started.elapsed() >= self.max_recording {
-                log::warn!("recording exceeded {:?}; cancelled", self.max_recording);
-                self.recorder.cancel();
-                self.set_state(State::Idle);
+        let State::Recording { started, .. } = &self.state else { return };
+        if started.elapsed() >= self.max_recording {
+            log::warn!("recording exceeded {:?}; cancelled", self.max_recording);
+            self.discard();
+            self.set_state(State::Idle);
+            return;
+        }
+        self.transcribe_ahead();
+    }
+
+    /// Takes the audio recorded since the last call and, if a piece of the dictation is ready,
+    /// transcribes it now, so only the end is left to do at key release.
+    fn transcribe_ahead(&mut self) {
+        let recorded = self.recorder.drain();
+        self.pieces.push(&recorded);
+        if self.ahead_failed || !self.pieces.ready() {
+            return;
+        }
+        if self.dictionary.is_none() {
+            self.dictionary = Some(self.vocabulary.as_mut().map(|f| f()).unwrap_or_default());
+        }
+        let started = Instant::now();
+        match self.pieces.advance(&mut self.transcriber, self.dictionary.as_deref().unwrap_or_default()) {
+            Ok(_) => log::debug!("step: a piece transcribed while recording ({} ms)", started.elapsed().as_millis()),
+            Err(e) => {
+                // Nothing is lost: the piece is tried again at key release.
+                log::error!("transcribe while recording: {e:#}");
+                self.ahead_failed = true;
             }
         }
+    }
+
+    /// Stops recording and drops what was recorded.
+    fn discard(&mut self) {
+        self.recorder.cancel();
+        self.pieces = Pieces::default();
+        self.dictionary = None;
     }
 
     pub fn set_vocabulary_source(&mut self, source: VocabularySource) {
@@ -197,12 +241,15 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
             log::error!("could not start recording: {e:#}");
             return;
         }
+        self.pieces = Pieces::default();
+        self.dictionary = None;
+        self.ahead_failed = false;
         self.set_state(State::Recording { started: at, target });
     }
 
     pub fn on_abort(&mut self) {
         if matches!(self.state, State::Recording { .. }) {
-            self.recorder.cancel();
+            self.discard();
             self.set_state(State::Idle);
         }
     }
@@ -213,7 +260,7 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
         };
         if started.elapsed() < self.min_press {
             log::info!("press shorter than {:?}; discarded", self.min_press);
-            self.recorder.cancel();
+            self.discard();
             self.set_state(State::Idle);
             return None;
         }
@@ -229,15 +276,20 @@ impl<R: Recorder, T: Transcriber, P: Paster> Dictation<R, T, P> {
     }
 
     fn finish(&mut self, released: Instant, target: &Target) -> Option<DictationResult> {
-        let samples = self.recorder.stop().map_err(|e| log::error!("stop recording: {e:#}")).ok()?;
-        let audio_ms = samples.len() as u64 * 1000 / 16_000;
+        let mut pieces = std::mem::take(&mut self.pieces);
+        let dictionary = self.dictionary.take();
+        let rest = self.recorder.stop().map_err(|e| log::error!("stop recording: {e:#}")).ok()?;
+        pieces.push(&rest);
         log::debug!("step: recording stopped");
-        let asr_start = Instant::now();
-        let vocabulary = self.vocabulary.as_mut().map(|f| f()).unwrap_or_default();
-        let text = self.transcriber.transcribe(&samples, &vocabulary).map_err(|e| log::error!("transcribe: {e:#}")).ok()?;
-        let asr_ms = asr_start.elapsed().as_millis() as u64;
+        let vocabulary = dictionary.unwrap_or_else(|| self.vocabulary.as_mut().map(|f| f()).unwrap_or_default());
+        let done = pieces.finish(&mut self.transcriber, &vocabulary).map_err(|e| log::error!("transcribe: {e:#}")).ok()?;
+        let (text, samples) = (done.text, done.samples);
+        let audio_ms = samples.len() as u64 * 1000 / 16_000;
+        let asr_ms = done.asr.as_millis() as u64;
+        if done.pieces > 0 {
+            log::info!("long dictation: {} pieces transcribed before the last one", done.pieces);
+        }
         log::debug!("step: transcribed");
-        let text = text.trim().to_string();
         // Terminals are left alone (no filler removal, no Style): a command must reach the shell
         // exactly as said ("cd er").
         let terminal = target.process_name.as_deref().is_some_and(crate::paste::is_terminal);
@@ -340,6 +392,9 @@ mod tests {
         fn transcribe(&mut self, _: &[f32], _: &[String]) -> anyhow::Result<String> {
             self.0.lock().unwrap().push("asr".into());
             Ok(self.1.to_string())
+        }
+        fn transcribe_words(&mut self, _: &[f32], _: &[String]) -> anyhow::Result<Vec<crate::asr::Word>> {
+            unreachable!("a short dictation is transcribed in one pass")
         }
     }
 
@@ -689,6 +744,9 @@ mod tests {
             self.0.lock().unwrap().push(vocabulary.to_vec());
             Ok("Hello.".into())
         }
+        fn transcribe_words(&mut self, _: &[f32], _: &[String]) -> anyhow::Result<Vec<crate::asr::Word>> {
+            unreachable!("a short dictation is transcribed in one pass")
+        }
     }
 
     #[test]
@@ -785,5 +843,112 @@ mod tests {
         let mut d = Dictation::new(FakeRecorder(log.clone()), VocabTranscriber(seen.clone()), FakePaster(log, PasteOutcome::Pasted, Default::default()), MIN_PRESS);
         hold(&mut d, None, 80);
         assert_eq!(*seen.lock().unwrap(), vec![Vec::<String>::new()]);
+    }
+
+    /// Hands its recording over a second at a time while recording, as the microphone does.
+    struct LiveRecorder {
+        audio: Vec<f32>,
+        given: usize,
+    }
+    impl Recorder for LiveRecorder {
+        fn start(&mut self) -> anyhow::Result<()> {
+            self.given = 0;
+            Ok(())
+        }
+        fn drain(&mut self) -> Vec<f32> {
+            let from = self.given;
+            self.given = (from + 16_000).min(self.audio.len());
+            self.audio[from..self.given].to_vec()
+        }
+        fn stop(&mut self) -> anyhow::Result<Vec<f32>> {
+            let from = std::mem::replace(&mut self.given, self.audio.len());
+            Ok(self.audio[from..].to_vec())
+        }
+        fn cancel(&mut self) {}
+    }
+
+    use super::pieces::fake::{one_pass, speech, ToneModel};
+
+    fn live(audio: &[f32]) -> Dictation<LiveRecorder, ToneModel, FakePaster> {
+        let paster = FakePaster(Default::default(), PasteOutcome::Pasted, Default::default());
+        Dictation::new(LiveRecorder { audio: audio.to_vec(), given: 0 }, ToneModel::default(), paster, MIN_PRESS)
+    }
+
+    /// Holds the key for `seconds` of the recording (a tick each second), then releases it.
+    fn hold_live(d: &mut Dictation<LiveRecorder, ToneModel, FakePaster>, seconds: usize) -> Option<DictationResult> {
+        d.on_ptt_down_at(tgt("notepad.exe"), Instant::now() - Duration::from_secs(1));
+        for _ in 0..seconds {
+            d.on_tick();
+        }
+        d.on_ptt_up()
+    }
+
+    #[test]
+    fn a_long_dictation_is_transcribed_while_the_key_is_held() {
+        let audio = speech(120, 4); // 72 s
+        let mut d = live(&audio);
+        d.on_ptt_down_at(tgt("notepad.exe"), Instant::now() - Duration::from_secs(1));
+        for _ in 0..72 {
+            d.on_tick();
+        }
+        let before_release = d.transcriber.calls.len();
+        assert!(before_release >= 3, "{before_release} pieces done before release");
+        let r = d.on_ptt_up().expect("a result");
+        assert_eq!(d.transcriber.calls.len(), before_release + 1, "only the end is left at release");
+        let last = d.transcriber.calls.last().unwrap().0;
+        assert!(last <= 25 * 16_000, "the end is short however long the dictation: {last} samples");
+        assert_eq!(r.text, one_pass(&audio), "the same text as transcribing it all at once");
+        assert_eq!(r.samples, audio, "history gets the whole recording");
+        assert_eq!(r.audio_ms, audio.len() as u64 * 1000 / 16_000);
+    }
+
+    #[test]
+    fn a_long_dictation_reads_the_dictionary_once() {
+        let audio = speech(120, 4);
+        let mut d = live(&audio);
+        let reads: Arc<Mutex<u32>> = Default::default();
+        let r = reads.clone();
+        d.set_vocabulary_source(Box::new(move || {
+            *r.lock().unwrap() += 1;
+            vec!["Medusa".into()]
+        }));
+        hold_live(&mut d, 72).unwrap();
+        assert_eq!(*reads.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn an_aborted_long_dictation_leaves_nothing_for_the_next_one() {
+        let long = speech(120, 4);
+        let mut d = live(&long);
+        d.on_ptt_down_at(tgt("notepad.exe"), Instant::now() - Duration::from_secs(1));
+        for _ in 0..40 {
+            d.on_tick();
+        }
+        d.on_abort();
+        assert!(matches!(d.state(), State::Idle));
+
+        let short = speech(10, 0);
+        d.recorder.audio = short.clone();
+        let r = hold_live(&mut d, 2).expect("a result");
+        assert_eq!(r.text, one_pass(&short));
+        assert_eq!(r.samples, short);
+    }
+
+    #[test]
+    fn a_piece_that_fails_while_recording_does_not_lose_the_dictation() {
+        let audio = speech(120, 4);
+        let mut d = live(&audio);
+        d.transcriber.fail_next = true;
+        let r = hold_live(&mut d, 72).expect("a result");
+        assert_eq!(r.text, one_pass(&audio));
+    }
+
+    #[test]
+    fn nothing_is_transcribed_early_for_a_short_dictation() {
+        let audio = speech(20, 4); // about 12 s
+        let mut d = live(&audio);
+        let r = hold_live(&mut d, 10).expect("a result");
+        assert_eq!(d.transcriber.calls, vec![(audio.len(), false)], "one pass at release, as before");
+        assert_eq!(r.text, one_pass(&audio));
     }
 }
