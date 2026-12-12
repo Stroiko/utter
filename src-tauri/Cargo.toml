@@ -1,6 +1,6 @@
 [package]
 name = "utter"
-version = "0.1.2"
+version = "0.1.3"
 description = "Free, local voice dictation for Windows"
 authors = ["Kevin Fernandez"]
 license = "MIT"
