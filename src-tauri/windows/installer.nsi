@@ -326,9 +326,10 @@ Function .onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
-  ; UTTER: an in-app update runs passive (a progress bar, no pages to click through), even from
-  ; Utter 0.1.1 and 0.1.2, which pass only /UPDATE. A fresh install still shows every page.
+  ; UTTER: an in-app update runs silent (no window at all), even from Utter 0.1.1 and 0.1.2,
+  ; which pass only /UPDATE. A fresh install still shows every page.
   ${If} $UpdateMode = 1
+    SetSilent silent
     StrCpy $PassiveMode 1
   ${EndIf}
 
@@ -526,9 +527,17 @@ Function .onInstSuccess
       nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$LaunchArgs"
     ; UTTER: an in-app update (/UPDATE, which Utter 0.1.1 and 0.1.2 pass without /R) reopens Utter.
     ${ElseIf} $UpdateMode = 1
-    ${AndIfNot} ${Silent}
       nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
     ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; UTTER: a silent update that fails has no window to say so, and Utter has already quit. Reopen
+; whatever Utter is in the install folder, so the user isn't left without it.
+Function .onInstFailed
+  ${If} $UpdateMode = 1
+  ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
   ${EndIf}
 FunctionEnd
 

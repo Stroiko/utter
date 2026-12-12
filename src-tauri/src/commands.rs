@@ -637,7 +637,7 @@ async fn install_update(app: &AppHandle, version: String) -> Result<(), String> 
     // "/UPDATE": install over this version in place instead of uninstalling it first, which keeps
     // Utter's settings in Windows (like a Task Manager "disabled") as they are. Started before
     // anything is stopped, so if it can't start, Utter carries on as it was.
-    checked.launch(&["/P", "/UPDATE", "/R"]).map_err(|e| format!("couldn't start the installer: {e}"))?;
+    checked.launch(&["/S", "/UPDATE", "/R"]).map_err(|e| format!("couldn't start the installer: {e}"))?;
     // The cleanup model's server runs from the install folder; stop it (and one still loading)
     // while the installer waits for Utter to exit (windows/hooks.nsh).
     if let Some(fm) = app.try_state::<Arc<crate::formatting::manager::FormattingManager>>() {
