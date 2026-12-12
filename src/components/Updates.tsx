@@ -55,7 +55,7 @@ export function Updates() {
             {info && info.latest !== null && !info.newer && "You have the latest version."}
             {info?.newer && state.kind === "checked" && info.installable && `Utter ${info.latest} is available.`}
             {info?.newer && !info.installable && `Utter ${info.latest} is available. Download it from the release page.`}
-            {state.kind === "installing" && "Downloading the installer… Utter closes when it starts."}
+            {state.kind === "installing" && "Downloading the update… Utter closes, installs it and opens again."}
           </p>
         </div>
         <div className="update-actions">

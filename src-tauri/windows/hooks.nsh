@@ -23,3 +23,34 @@
     RMDir "$LOCALAPPDATA\Utter"
   ${EndIf}
 !macroend
+
+; An in-app update starts this installer and then Utter quits, after stopping the cleanup model's
+; server (up to 30 s). An update runs passive, with no page to wait on, so wait here (up to 40 s)
+; until Utter and the server have let go of their files. Otherwise the installer would kill Utter
+; mid-shutdown and could find llama-server.exe still locked. An exe that is running can't be opened
+; for writing; FileOpen "a" leaves the file as it is.
+!macro UTTER_WAIT_FOR_FILE path
+  ${If} ${FileExists} "${path}"
+    StrCpy $R1 0
+    ${Do}
+      ClearErrors
+      FileOpen $R0 "${path}" a
+      ${IfNot} ${Errors}
+        FileClose $R0
+        ${Break}
+      ${EndIf}
+      ${If} $R1 >= 160
+        ${Break}
+      ${EndIf}
+      Sleep 250
+      IntOp $R1 $R1 + 1
+    ${Loop}
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  ${If} $UpdateMode = 1
+    !insertmacro UTTER_WAIT_FOR_FILE "$INSTDIR\${MAINBINARYNAME}.exe"
+    !insertmacro UTTER_WAIT_FOR_FILE "$INSTDIR\llama\llama-server.exe"
+  ${EndIf}
+!macroend
